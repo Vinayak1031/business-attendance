@@ -1,0 +1,308 @@
+require("dotenv").config();
+
+const express = require("express");
+const cors = require("cors");
+const bcrypt = require("bcryptjs");
+const jwt = require("jsonwebtoken");
+const pool = require("./db/pool");
+
+const app = express();
+const PORT = process.env.PORT || 5000;
+
+if (!process.env.JWT_SECRET || !process.env.DATABASE_URL) {
+  throw new Error("DATABASE_URL and JWT_SECRET must be configured in .env");
+}
+
+app.use(cors());
+app.use(express.json({ limit: "20kb" }));
+
+function createToken(userId, role) {
+  return jwt.sign({ sub: String(userId), role }, process.env.JWT_SECRET, {
+    expiresIn: "8h",
+  });
+}
+
+function authenticate(req, res, next) {
+  const header = req.headers.authorization;
+  const token = header?.startsWith("Bearer ") ? header.slice(7) : null;
+
+  if (!token) {
+    return res.status(401).json({ error: "Authentication required" });
+  }
+
+  try {
+    req.auth = jwt.verify(token, process.env.JWT_SECRET);
+    next();
+  } catch {
+    return res.status(401).json({ error: "Invalid or expired token" });
+  }
+}
+
+function requireRole(role) {
+  return (req, res, next) => {
+    if (req.auth?.role !== role) {
+      return res.status(403).json({ error: "Access denied" });
+    }
+    next();
+  };
+}
+
+app.get("/", (req, res) => {
+  res.json({ message: "RR Infra Attendance API is running" });
+});
+
+app.get("/health", async (req, res) => {
+  try {
+    await pool.query("SELECT 1");
+    res.json({ status: "OK", database: "connected" });
+  } catch {
+    res.status(503).json({ status: "ERROR", database: "unavailable" });
+  }
+});
+
+// Admin login
+app.post("/auth/admin/login", async (req, res) => {
+  try {
+    const { username, password } = req.body || {};
+
+    if (
+      typeof username !== "string" ||
+      typeof password !== "string" ||
+      username.length > 50 ||
+      password.length > 200
+    ) {
+      return res.status(400).json({ error: "Enter a valid username and password" });
+    }
+
+    const result = await pool.query(
+      `SELECT id, username, password_hash
+       FROM admins
+       WHERE username = $1 AND is_active = TRUE`,
+      [username.trim()]
+    );
+
+    const admin = result.rows[0];
+    const valid = admin
+      ? await bcrypt.compare(password, admin.password_hash)
+      : false;
+
+    if (!valid) {
+      return res.status(401).json({ error: "Invalid username or password" });
+    }
+
+    res.json({
+      message: "Admin login successful",
+      token: createToken(admin.id, "admin"),
+      user: { id: admin.id, username: admin.username, role: "admin" },
+    });
+  } catch (error) {
+    console.error("Admin login error:", error.message);
+    res.status(500).json({ error: "Unable to log in right now" });
+  }
+});
+
+// Employee login
+app.post("/auth/employee/login", async (req, res) => {
+  try {
+    const { employeeCode, pin } = req.body || {};
+
+    if (
+      typeof employeeCode !== "string" ||
+      typeof pin !== "string" ||
+      employeeCode.length > 30 ||
+      !/^\d{4,8}$/.test(pin)
+    ) {
+      return res.status(400).json({ error: "Enter a valid employee code and 4–8 digit PIN" });
+    }
+
+    const result = await pool.query(
+      `SELECT id, employee_code, full_name, pin_hash
+       FROM employees
+       WHERE employee_code = $1 AND is_active = TRUE`,
+      [employeeCode.trim()]
+    );
+
+    const employee = result.rows[0];
+    const valid =
+      employee?.pin_hash &&
+      (await bcrypt.compare(pin, employee.pin_hash));
+
+    if (!valid) {
+      return res.status(401).json({ error: "Invalid employee code or PIN" });
+    }
+
+    res.json({
+      message: "Employee login successful",
+      token: createToken(employee.id, "employee"),
+      user: {
+        id: employee.id,
+        employeeCode: employee.employee_code,
+        fullName: employee.full_name,
+        role: "employee",
+      },
+    });
+  } catch (error) {
+    console.error("Employee login error:", error.message);
+    res.status(500).json({ error: "Unable to log in right now" });
+  }
+});
+
+// Employee marks attendance. The employee ID and timestamp come from the server/database.
+app.post(
+  "/attendance/mark",
+  authenticate,
+  requireRole("employee"),
+  async (req, res) => {
+    try {
+      const result = await pool.query(
+        `INSERT INTO attendance (employee_id, attendance_date, punch_time)
+         VALUES (
+           $1,
+           (NOW() AT TIME ZONE 'Asia/Kolkata')::date,
+           NOW()
+         )
+         ON CONFLICT (employee_id, attendance_date) DO NOTHING
+         RETURNING id, attendance_date, punch_time`,
+        [req.auth.sub]
+      );
+
+      if (result.rowCount === 0) {
+        return res.status(409).json({
+          error: "Attendance has already been marked for today",
+        });
+      }
+
+      res.status(201).json({
+        message: "Attendance marked successfully",
+        attendance: result.rows[0],
+      });
+    } catch (error) {
+      console.error("Attendance marking error:", error.message);
+      res.status(500).json({ error: "Unable to mark attendance right now" });
+    }
+  }
+);
+
+// Employee can view only their own attendance.
+app.get(
+  "/attendance/mine",
+  authenticate,
+  requireRole("employee"),
+  async (req, res) => {
+    try {
+      const result = await pool.query(
+        `SELECT attendance_date, punch_time
+         FROM attendance
+         WHERE employee_id = $1
+         ORDER BY attendance_date DESC
+         LIMIT 100`,
+        [req.auth.sub]
+      );
+
+      res.json({ attendance: result.rows });
+    } catch (error) {
+      console.error("Personal attendance error:", error.message);
+      res.status(500).json({ error: "Unable to load attendance" });
+    }
+  }
+);
+
+// Admin creates an employee account
+app.post(
+  "/admin/employees",
+  authenticate,
+  requireRole("admin"),
+  async (req, res) => {
+    try {
+      const { employeeCode, fullName, phone, pin } = req.body || {};
+
+      if (
+        typeof employeeCode !== "string" ||
+        typeof fullName !== "string" ||
+        typeof phone !== "string" ||
+        typeof pin !== "string"
+      ) {
+        return res.status(400).json({
+          error: "Employee code, full name, phone and PIN are required",
+        });
+      }
+
+      const code = employeeCode.trim();
+      const name = fullName.trim();
+      const employeePhone = phone.trim();
+
+      if (!/^[A-Za-z0-9_-]{1,30}$/.test(code)) {
+        return res.status(400).json({ error: "Invalid employee code" });
+      }
+
+      if (name.length < 2 || name.length > 100) {
+        return res.status(400).json({ error: "Name must be 2–100 characters" });
+      }
+
+      if (!/^[+0-9() -]{7,20}$/.test(employeePhone)) {
+        return res.status(400).json({ error: "Invalid phone number" });
+      }
+
+      if (!/^\d{4,8}$/.test(pin)) {
+        return res.status(400).json({ error: "PIN must contain 4–8 digits" });
+      }
+
+      const pinHash = await bcrypt.hash(pin, 12);
+
+      const result = await pool.query(
+        `INSERT INTO employees
+           (employee_code, full_name, phone, pin_hash)
+         VALUES ($1, $2, $3, $4)
+         RETURNING id, employee_code, full_name, phone, is_active, created_at`,
+        [code, name, employeePhone, pinHash]
+      );
+
+      return res.status(201).json({
+        message: "Employee created successfully",
+        employee: result.rows[0],
+      });
+    } catch (error) {
+      if (error.code === "23505") {
+        return res.status(409).json({
+          error: "Employee code or phone number already exists",
+        });
+      }
+
+      console.error("Employee creation error:", error.message);
+      return res.status(500).json({ error: "Unable to create employee" });
+    }
+  }
+);
+
+
+// Admin views attendance records.
+app.get(
+  "/admin/attendance",
+  authenticate,
+  requireRole("admin"),
+  async (req, res) => {
+    try {
+      const result = await pool.query(
+        `SELECT a.id, e.employee_code, e.full_name,
+                a.attendance_date, a.punch_time
+         FROM attendance a
+         JOIN employees e ON e.id = a.employee_id
+         ORDER BY a.attendance_date DESC, a.punch_time DESC
+         LIMIT 500`
+      );
+
+      res.json({ attendance: result.rows });
+    } catch (error) {
+      console.error("Attendance list error:", error.message);
+      res.status(500).json({ error: "Unable to load attendance" });
+    }
+  }
+);
+
+app.use((req, res) => {
+  res.status(404).json({ error: "Route not found" });
+});
+
+app.listen(PORT, "0.0.0.0", () => {
+  console.log(`RR Infra Attendance API running on port ${PORT}`);
+});
