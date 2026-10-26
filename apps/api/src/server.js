@@ -273,6 +273,44 @@ app.post(
     }
   }
 );
+
+// Admin deactivates an employee without deleting attendance history.
+app.patch(
+  "/admin/employees/:id/deactivate",
+  authenticate,
+  requireRole("admin"),
+  async (req, res) => {
+    try {
+      const employeeId = Number(req.params.id);
+
+      if (!Number.isSafeInteger(employeeId) || employeeId <= 0) {
+        return res.status(400).json({ error: "Invalid employee ID" });
+      }
+
+      const result = await pool.query(
+        `UPDATE employees
+         SET is_active = FALSE
+         WHERE id = $1 AND is_active = TRUE
+         RETURNING id, employee_code, full_name, is_active`,
+        [employeeId]
+      );
+
+      if (result.rowCount === 0) {
+        return res.status(404).json({
+          error: "Employee not found or already inactive",
+        });
+      }
+
+      res.json({
+        message: "Employee deactivated successfully",
+        employee: result.rows[0],
+      });
+    } catch (error) {
+      console.error("Employee deactivation error:", error.message);
+      res.status(500).json({ error: "Unable to deactivate employee" });
+    }
+  }
+);
 // Admin views all employee accounts.
 app.get(
   "/admin/employees",
