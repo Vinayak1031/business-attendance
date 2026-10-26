@@ -273,7 +273,26 @@ app.post(
     }
   }
 );
+// Admin views all employee accounts.
+app.get(
+  "/admin/employees",
+  authenticate,
+  requireRole("admin"),
+  async (req, res) => {
+    try {
+      const result = await pool.query(
+        `SELECT id, employee_code, full_name, phone, is_active, created_at
+         FROM employees
+         ORDER BY full_name ASC`
+      );
 
+      res.json({ employees: result.rows });
+    } catch (error) {
+      console.error("Employee list error:", error.message);
+      res.status(500).json({ error: "Unable to load employees" });
+    }
+  }
+);
 
 // Admin views attendance records.
 app.get(
