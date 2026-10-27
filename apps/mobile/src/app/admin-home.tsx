@@ -39,6 +39,8 @@ export default function AdminHomeScreen() {
 
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [attendance, setAttendance] = useState<Attendance[]>([]);
+  const [selectedEmployee, setSelectedEmployee] = useState<Employee | null>(null);
+  const [deletingEmployeeId, setDeletingEmployeeId] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [adding, setAdding] = useState(false);
@@ -206,6 +208,59 @@ export default function AdminHomeScreen() {
                   ? e.message
                   : "Could not deactivate employee."
               );
+            }
+          },
+        },
+      ]
+    );
+  }
+
+  function getTodayInIndia() {
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit", day: "2-digit",
+    }).formatToParts(new Date());
+    const part = (type: string) => parts.find((item) => item.type === type)?.value || "";
+    return `${part("year")}-${part("month")}-${part("day")}`;
+  }
+
+  function getMonthlySummary(employee: Employee) {
+    const today = getTodayInIndia();
+    const monthPrefix = today.slice(0, 7);
+    const currentDay = Number(today.slice(8, 10));
+    let workingDaysElapsed = 0;
+    for (let day = 1; day <= currentDay; day += 1) {
+      const date = new Date(`${monthPrefix}-${String(day).padStart(2, "0")}T12:00:00+05:30`);
+      if (date.getDay() !== 0) workingDaysElapsed += 1;
+    }
+    const presentDates = new Set(
+      attendance
+        .filter((record) => record.employee_code === employee.employee_code)
+        .map((record) => String(record.attendance_date).slice(0, 10))
+        .filter((date) => date.startsWith(monthPrefix) && date <= today)
+    );
+    return { present: presentDates.size, absent: Math.max(0, workingDaysElapsed - presentDates.size) };
+  }
+
+  async function deleteEmployee(employee: Employee) {
+    Alert.alert(
+      "Permanently delete employee?",
+      `This will permanently delete ${employee.full_name}'s account and ALL attendance history and selfies. This cannot be undone.`,
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Delete permanently",
+          style: "destructive",
+          onPress: async () => {
+            setDeletingEmployeeId(employee.id);
+            try {
+              await request(`/admin/employees/${employee.id}`, { method: "DELETE" });
+              if (selectedEmployee?.id === employee.id) setSelectedEmployee(null);
+              await loadDashboard(false);
+              Alert.alert("Employee deleted", `${employee.full_name} and their attendance history were deleted.`);
+            } catch (e) {
+              Alert.alert("Delete failed", e instanceof Error ? e.message : "Could not delete employee.");
+            } finally {
+              setDeletingEmployeeId(null);
             }
           },
         },
@@ -391,7 +446,7 @@ export default function AdminHomeScreen() {
           </View>
         ) : (
           employees.map((employee) => (
-            <View key={String(employee.id)} style={styles.employeeCard}>
+            <Pressable key={String(employee.id)} style={styles.employeeCard} onPress={() => setSelectedEmployee(employee)}>
               <View style={styles.employeeAvatar}>
                 <Text style={styles.employeeAvatarText}>
                   {(employee.full_name || "E").charAt(0).toUpperCase()}
@@ -416,6 +471,14 @@ export default function AdminHomeScreen() {
                   {employee.is_active ? "Active" : "Inactive"}
                 </Text>
 
+                <Pressable
+                  style={styles.deleteButton}
+                  disabled={deletingEmployeeId === employee.id}
+                  onPress={() => deleteEmployee(employee)}
+                >
+                  <Text style={styles.deleteButtonText}>{deletingEmployeeId === employee.id ? "Deleting…" : "Delete"}</Text>
+                </Pressable>
+
                 {employee.is_active ? (
                   <Pressable
                     style={styles.deactivateButton}
@@ -427,9 +490,38 @@ export default function AdminHomeScreen() {
                   </Pressable>
                 ) : null}
               </View>
-            </View>
+            </Pressable>
           ))
         )}
+
+        {selectedEmployee ? (
+          <View style={styles.historyCard}>
+            <View style={styles.historyHeader}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.sectionTitle}>{selectedEmployee.full_name}</Text>
+                <Text style={styles.employeeCode}>{selectedEmployee.employee_code} · Attendance history</Text>
+              </View>
+              <Pressable onPress={() => setSelectedEmployee(null)} style={styles.closeHistoryButton}><Text style={styles.closeHistoryText}>Close</Text></Pressable>
+            </View>
+            <View style={styles.statsRow}>
+              <View style={styles.monthStatCard}><Text style={styles.monthPresent}>{getMonthlySummary(selectedEmployee).present}</Text><Text style={styles.statLabel}>Present this month</Text></View>
+              <View style={styles.monthStatCard}><Text style={styles.monthAbsent}>{getMonthlySummary(selectedEmployee).absent}</Text><Text style={styles.statLabel}>Absent this month</Text></View>
+            </View>
+            <Text style={styles.helpText}>Counts Monday–Saturday up to today. Sundays and future dates are excluded.</Text>
+            {attendance.filter((record) => record.employee_code === selectedEmployee.employee_code).length === 0 ? (
+              <Text style={styles.emptyText}>No attendance history for this employee yet.</Text>
+            ) : attendance.filter((record) => record.employee_code === selectedEmployee.employee_code).map((record, index) => (
+              <View key={`${record.attendance_date}-${index}`} style={styles.historyRecord}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.employeeName}>{formatDate(record.attendance_date)}</Text>
+                  <Text style={styles.employeePhone}>{formatTime(record.punch_time)}</Text>
+                </View>
+                {record.selfie_data_url ? <Image source={{ uri: record.selfie_data_url }} style={styles.attendanceSelfie} resizeMode="cover" accessibilityLabel={`Attendance selfie for ${record.full_name}`} /> : null}
+                <Text style={styles.presentBadge}>Present</Text>
+              </View>
+            ))}
+          </View>
+        ) : null}
 
         <View style={styles.sectionHeader}>
           <Text style={styles.sectionTitle}>Recent attendance</Text>
@@ -605,6 +697,16 @@ const styles = StyleSheet.create({
     borderColor: "#E5ECE7",
     marginBottom: 10,
   },
+  historyCard: { backgroundColor: "#FFFFFF", borderRadius: 16, padding: 16, borderWidth: 1, borderColor: "#D9E3DC", marginTop: 8, marginBottom: 22 },
+  historyHeader: { flexDirection: "row", alignItems: "center", marginBottom: 16 },
+  closeHistoryButton: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8, backgroundColor: "#E5F3E9" },
+  closeHistoryText: { color: "#176B45", fontWeight: "800" },
+  monthStatCard: { flex: 1, backgroundColor: "#F5F8F5", borderRadius: 12, padding: 14 },
+  monthPresent: { color: "#176B45", fontSize: 26, fontWeight: "800" },
+  monthAbsent: { color: "#B42318", fontSize: 26, fontWeight: "800" },
+  historyRecord: { flexDirection: "row", alignItems: "center", paddingVertical: 12, borderTopWidth: 1, borderTopColor: "#E5ECE7" },
+  deleteButton: { backgroundColor: "#B42318", borderRadius: 8, paddingHorizontal: 9, paddingVertical: 7 },
+  deleteButtonText: { color: "#FFFFFF", fontSize: 10, fontWeight: "800" },
   attendanceSelfie: {
     width: 64,
     height: 64,
