@@ -286,6 +286,46 @@ app.post(
   }
 );
 
+// Admin permanently deletes an employee and all attendance records (including selfies).
+app.delete(
+  "/admin/employees/:id",
+  authenticate,
+  requireRole("admin"),
+  async (req, res) => {
+    const employeeId = Number(req.params.id);
+    if (!Number.isSafeInteger(employeeId) || employeeId <= 0) {
+      return res.status(400).json({ error: "Invalid employee ID" });
+    }
+
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const employee = await client.query(
+        "SELECT id, employee_code, full_name FROM employees WHERE id = $1 FOR UPDATE",
+        [employeeId]
+      );
+      if (employee.rowCount === 0) {
+        await client.query("ROLLBACK");
+        return res.status(404).json({ error: "Employee not found" });
+      }
+
+      await client.query("DELETE FROM attendance WHERE employee_id = $1", [employeeId]);
+      await client.query("DELETE FROM employees WHERE id = $1", [employeeId]);
+      await client.query("COMMIT");
+      return res.json({
+        message: "Employee and attendance history permanently deleted",
+        employee: employee.rows[0],
+      });
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
+      console.error("Employee deletion error:", error.message);
+      return res.status(500).json({ error: "Unable to delete employee and attendance history" });
+    } finally {
+      client.release();
+    }
+  }
+);
+
 // Admin deactivates an employee without deleting attendance history.
 app.patch(
   "/admin/employees/:id/deactivate",
