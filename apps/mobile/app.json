@@ -40,7 +40,9 @@
         {
           "cameraPermission": "Allow RR Infra Attendance to use your camera for attendance photos."
         }
-      ]
+      ],
+      "expo-image",
+      "expo-web-browser"
     ],
     "experiments": {
       "typedRoutes": true,
