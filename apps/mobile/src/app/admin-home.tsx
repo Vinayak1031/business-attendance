@@ -3,6 +3,7 @@ import React, { useCallback, useState } from "react";
 import {
   View,
   Text,
+  Image,
   TextInput,
   Pressable,
   ScrollView,
@@ -30,6 +31,7 @@ type Attendance = {
   full_name: string;
   attendance_date: string;
   punch_time: string;
+  selfie_data_url?: string | null;
 };
 
 export default function AdminHomeScreen() {
@@ -465,6 +467,15 @@ export default function AdminHomeScreen() {
                 </Text>
               </View>
 
+              {record.selfie_data_url ? (
+                <Image
+                  source={{ uri: record.selfie_data_url }}
+                  style={styles.attendanceSelfie}
+                  resizeMode="cover"
+                  accessibilityLabel={"Attendance selfie for " + record.full_name}
+                />
+              ) : null}
+
               <Text style={styles.presentBadge}>Present</Text>
             </View>
           ))
@@ -593,6 +604,13 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: "#E5ECE7",
     marginBottom: 10,
+  },
+  attendanceSelfie: {
+    width: 64,
+    height: 64,
+    borderRadius: 10,
+    backgroundColor: "#E5ECE7",
+    marginLeft: 8,
   },
   attendanceCard: {
     flexDirection: "row",
