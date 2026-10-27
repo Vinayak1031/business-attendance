@@ -40,6 +40,9 @@ export default function AdminHomeScreen() {
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [attendance, setAttendance] = useState<Attendance[]>([]);
   const [selectedEmployee, setSelectedEmployee] = useState<Employee | null>(null);
+  const [employeeHistory, setEmployeeHistory] = useState<Attendance[]>([]);
+  const [monthlySummary, setMonthlySummary] = useState({ present: 0, absent: 0 });
+  const [historyLoading, setHistoryLoading] = useState(false);
   const [deletingEmployeeId, setDeletingEmployeeId] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -128,6 +131,25 @@ export default function AdminHomeScreen() {
       loadDashboard();
     }, [loadDashboard])
   );
+
+  async function loadEmployeeHistory(employee: Employee) {
+    setSelectedEmployee(employee);
+    setHistoryLoading(true);
+    setEmployeeHistory([]);
+    setMonthlySummary({ present: 0, absent: 0 });
+    try {
+      const data = await request(`/admin/employees/${employee.id}/attendance`);
+      setEmployeeHistory(Array.isArray(data.attendance) ? data.attendance : []);
+      setMonthlySummary({
+        present: Number(data.summary?.present) || 0,
+        absent: Number(data.summary?.absent) || 0,
+      });
+    } catch (e) {
+      Alert.alert("History unavailable", e instanceof Error ? e.message : "Could not load employee history.");
+    } finally {
+      setHistoryLoading(false);
+    }
+  }
 
   async function addEmployee() {
     if (
@@ -446,7 +468,7 @@ export default function AdminHomeScreen() {
           </View>
         ) : (
           employees.map((employee) => (
-            <Pressable key={String(employee.id)} style={styles.employeeCard} onPress={() => setSelectedEmployee(employee)}>
+            <Pressable key={String(employee.id)} style={styles.employeeCard} onPress={() => loadEmployeeHistory(employee)}>
               <View style={styles.employeeAvatar}>
                 <Text style={styles.employeeAvatarText}>
                   {(employee.full_name || "E").charAt(0).toUpperCase()}
@@ -504,13 +526,13 @@ export default function AdminHomeScreen() {
               <Pressable onPress={() => setSelectedEmployee(null)} style={styles.closeHistoryButton}><Text style={styles.closeHistoryText}>Close</Text></Pressable>
             </View>
             <View style={styles.statsRow}>
-              <View style={styles.monthStatCard}><Text style={styles.monthPresent}>{getMonthlySummary(selectedEmployee).present}</Text><Text style={styles.statLabel}>Present this month</Text></View>
-              <View style={styles.monthStatCard}><Text style={styles.monthAbsent}>{getMonthlySummary(selectedEmployee).absent}</Text><Text style={styles.statLabel}>Absent this month</Text></View>
+              <View style={styles.monthStatCard}><Text style={styles.monthPresent}>{monthlySummary.present}</Text><Text style={styles.statLabel}>Present this month</Text></View>
+              <View style={styles.monthStatCard}><Text style={styles.monthAbsent}>{monthlySummary.absent}</Text><Text style={styles.statLabel}>Absent this month</Text></View>
             </View>
             <Text style={styles.helpText}>Counts Monday–Saturday up to today. Sundays and future dates are excluded.</Text>
-            {attendance.filter((record) => record.employee_code === selectedEmployee.employee_code).length === 0 ? (
+            {historyLoading ? <ActivityIndicator color="#176B45" style={styles.loader} /> : employeeHistory.length === 0 ? (
               <Text style={styles.emptyText}>No attendance history for this employee yet.</Text>
-            ) : attendance.filter((record) => record.employee_code === selectedEmployee.employee_code).map((record, index) => (
+            ) : employeeHistory.map((record, index) => (
               <View key={`${record.attendance_date}-${index}`} style={styles.historyRecord}>
                 <View style={{ flex: 1 }}>
                   <Text style={styles.employeeName}>{formatDate(record.attendance_date)}</Text>
