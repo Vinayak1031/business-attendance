@@ -384,6 +384,66 @@ app.get(
   }
 );
 
+// Admin views complete attendance history and current-month summary for one employee.
+app.get(
+  "/admin/employees/:id/attendance",
+  authenticate,
+  requireRole("admin"),
+  async (req, res) => {
+    try {
+      const employeeId = Number(req.params.id);
+      if (!Number.isSafeInteger(employeeId) || employeeId <= 0) {
+        return res.status(400).json({ error: "Invalid employee ID" });
+      }
+      const employeeResult = await pool.query(
+        "SELECT id, employee_code, full_name FROM employees WHERE id = $1",
+        [employeeId]
+      );
+      if (employeeResult.rowCount === 0) {
+        return res.status(404).json({ error: "Employee not found" });
+      }
+      const [historyResult, summaryResult] = await Promise.all([
+        pool.query(
+          \`SELECT e.employee_code, e.full_name, a.attendance_date, a.punch_time, a.selfie_data_url
+           FROM attendance a
+           JOIN employees e ON e.id = a.employee_id
+           WHERE a.employee_id = $1
+           ORDER BY a.attendance_date DESC, a.punch_time DESC\`,
+          [employeeId]
+        ),
+        pool.query(
+          \`WITH india_today AS (
+             SELECT (NOW() AT TIME ZONE 'Asia/Kolkata')::date AS today
+           ), month_days AS (
+             SELECT day::date AS work_date
+             FROM india_today,
+                  generate_series(date_trunc('month', today)::date, today, interval '1 day') AS day
+             WHERE EXTRACT(DOW FROM day) <> 0
+           ), present_days AS (
+             SELECT DISTINCT attendance_date
+             FROM attendance
+             WHERE employee_id = $1
+               AND attendance_date >= date_trunc('month', (NOW() AT TIME ZONE 'Asia/Kolkata'))::date
+               AND attendance_date <= (NOW() AT TIME ZONE 'Asia/Kolkata')::date
+           )
+           SELECT
+             (SELECT COUNT(*)::int FROM present_days) AS present,
+             GREATEST(0, (SELECT COUNT(*) FROM month_days) - (SELECT COUNT(*) FROM present_days))::int AS absent\`,
+          [employeeId]
+        ),
+      ]);
+      return res.json({
+        employee: employeeResult.rows[0],
+        attendance: historyResult.rows,
+        summary: summaryResult.rows[0] || { present: 0, absent: 0 },
+      });
+    } catch (error) {
+      console.error("Employee attendance history error:", error.message);
+      return res.status(500).json({ error: "Unable to load employee attendance history" });
+    }
+  }
+);
+
 // Admin views attendance records.
 app.get(
   "/admin/attendance",
