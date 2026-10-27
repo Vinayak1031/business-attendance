@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS attendance (
     employee_id BIGINT NOT NULL REFERENCES employees(id),
     attendance_date DATE NOT NULL DEFAULT CURRENT_DATE,
     punch_time TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    selfie_data_url TEXT NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     UNIQUE (employee_id, attendance_date)
 );
