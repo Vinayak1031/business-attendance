@@ -16,4 +16,10 @@ CREATE TABLE IF NOT EXISTS attendance (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     UNIQUE (employee_id, attendance_date)
 );
-
+CREATE TABLE IF NOT EXISTS admins (
+    id BIGSERIAL PRIMARY KEY,
+    username VARCHAR(50) UNIQUE NOT NULL,
+    password_hash TEXT NOT NULL,
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);

@@ -1,0 +1,461 @@
+
+import React, { useCallback, useState } from "react";
+import {
+  View,
+  Text,
+  Pressable,
+  StyleSheet,
+  StatusBar,
+  Alert,
+  ScrollView,
+  ActivityIndicator,
+  RefreshControl,
+} from "react-native";
+import { useFocusEffect, useRouter } from "expo-router";
+import * as SecureStore from "expo-secure-store";
+
+const API_URL = "https://rrinfra-attendance-api.onrender.com";
+
+type AttendanceRecord = {
+  attendance_date: string;
+  punch_time: string;
+};
+
+type EmployeeUser = {
+  fullName?: string;
+  employeeCode?: string;
+};
+
+function formatDate(value: string) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleDateString("en-IN", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    timeZone: "Asia/Kolkata",
+  });
+}
+
+function formatTime(value: string) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleTimeString("en-IN", {
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: true,
+    timeZone: "Asia/Kolkata",
+  });
+}
+
+export default function EmployeeHomeScreen() {
+  const router = useRouter();
+  const [employee, setEmployee] = useState<EmployeeUser>({});
+  const [records, setRecords] = useState<AttendanceRecord[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [marking, setMarking] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState("");
+
+  const today = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+
+  const markedToday = records.some((record) => {
+    const value = record.attendance_date;
+    return value === today || value.slice(0, 10) === today;
+  });
+
+  const loadAttendance = useCallback(async (showSpinner = true) => {
+    if (showSpinner) setLoading(true);
+    setError("");
+
+    try {
+      const token = await SecureStore.getItemAsync("rrinfra_employee_token");
+      if (!token) {
+        router.replace("/employee-login" as any);
+        return;
+      }
+
+      const response = await fetch(`${API_URL}/attendance/mine`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+
+      const data = await response.json().catch(() => ({}));
+
+      if (response.status === 401 || response.status === 403) {
+        await SecureStore.deleteItemAsync("rrinfra_employee_token");
+        router.replace("/employee-login" as any);
+        return;
+      }
+
+      if (!response.ok) {
+        throw new Error(data.error || "Could not load attendance records.");
+      }
+
+      setRecords(Array.isArray(data.attendance) ? data.attendance : []);
+
+      const savedUser = await SecureStore.getItemAsync("rrinfra_employee_user");
+      if (savedUser) {
+        try {
+          setEmployee(JSON.parse(savedUser));
+        } catch {
+          setEmployee({});
+        }
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not connect to the server.");
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, [router]);
+
+  useFocusEffect(
+    useCallback(() => {
+      loadAttendance();
+    }, [loadAttendance])
+  );
+
+  async function markAttendance() {
+    if (marking || markedToday) return;
+
+    Alert.alert(
+      "Mark attendance?",
+      "Do you want to record your attendance for today?",
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Confirm",
+          onPress: async () => {
+            setMarking(true);
+            try {
+              const token = await SecureStore.getItemAsync("rrinfra_employee_token");
+              if (!token) {
+                router.replace("/employee-login" as any);
+                return;
+              }
+
+              const response = await fetch(`${API_URL}/attendance/mark`, {
+                method: "POST",
+                headers: {
+                  Authorization: `Bearer ${token}`,
+                  "Content-Type": "application/json",
+                },
+                body: JSON.stringify({}),
+              });
+
+              const data = await response.json().catch(() => ({}));
+
+              if (response.status === 401 || response.status === 403) {
+                await SecureStore.deleteItemAsync("rrinfra_employee_token");
+                router.replace("/employee-login" as any);
+                return;
+              }
+
+              if (!response.ok) {
+                if (response.status === 409) {
+                  await loadAttendance(false);
+                }
+                throw new Error(data.error || "Unable to mark attendance.");
+              }
+
+              Alert.alert("Attendance marked", "Your attendance has been recorded successfully.");
+              await loadAttendance(false);
+            } catch (e) {
+              Alert.alert(
+                "Attendance not marked",
+                e instanceof Error ? e.message : "Please try again."
+              );
+            } finally {
+              setMarking(false);
+            }
+          },
+        },
+      ]
+    );
+  }
+
+  async function signOut() {
+    await SecureStore.deleteItemAsync("rrinfra_employee_token");
+    await SecureStore.deleteItemAsync("rrinfra_employee_user");
+    router.replace("/");
+  }
+
+  return (
+    <View style={styles.container}>
+      <StatusBar barStyle="dark-content" />
+      <ScrollView
+        contentContainerStyle={styles.content}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => {
+              setRefreshing(true);
+              loadAttendance(false);
+            }}
+          />
+        }
+      >
+        <View style={styles.header}>
+          <View>
+            <Text style={styles.brand}>RR INFRA</Text>
+            <Text style={styles.heading}>My Attendance</Text>
+          </View>
+          <Pressable onPress={signOut} style={styles.signOutButton}>
+            <Text style={styles.signOutText}>Sign out</Text>
+          </Pressable>
+        </View>
+
+        <View style={styles.profileCard}>
+          <View style={styles.avatar}>
+            <Text style={styles.avatarText}>
+              {(employee.fullName || "E").charAt(0).toUpperCase()}
+            </Text>
+          </View>
+          <View style={styles.profileInfo}>
+            <Text style={styles.employeeName}>
+              {employee.fullName || "Employee"}
+            </Text>
+            <Text style={styles.employeeCode}>
+              Employee code: {employee.employeeCode || "—"}
+            </Text>
+          </View>
+        </View>
+
+        <View style={styles.statusCard}>
+          <Text style={styles.sectionLabel}>TODAY'S STATUS</Text>
+          {loading ? (
+            <ActivityIndicator color="#176B45" style={styles.statusLoader} />
+          ) : (
+            <>
+              <View style={styles.statusRow}>
+                <View
+                  style={[
+                    styles.statusDot,
+                    markedToday ? styles.statusDotDone : styles.statusDotPending,
+                  ]}
+                />
+                <Text style={styles.statusTitle}>
+                  {markedToday ? "Attendance completed" : "Not marked yet"}
+                </Text>
+              </View>
+              <Text style={styles.statusDescription}>
+                {markedToday
+                  ? "Your attendance for today is recorded."
+                  : "Mark your attendance when you are ready."}
+              </Text>
+            </>
+          )}
+
+          <Pressable
+            style={[
+              styles.markButton,
+              (markedToday || marking || loading || Boolean(error)) &&
+                styles.markButtonDisabled,
+            ]}
+            onPress={markAttendance}
+            disabled={markedToday || marking || loading || Boolean(error)}
+          >
+            {marking ? (
+              <ActivityIndicator color="#FFFFFF" />
+            ) : (
+              <Text style={styles.markButtonText}>
+                {markedToday ? "Attendance Already Marked" : "Mark Attendance"}
+              </Text>
+            )}
+          </Pressable>
+
+          <Text style={styles.note}>
+            Attendance is recorded using the server's date and time.
+          </Text>
+        </View>
+
+        {error ? (
+          <View style={styles.errorCard}>
+            <Text style={styles.errorTitle}>Unable to load attendance</Text>
+            <Text style={styles.errorText}>{error}</Text>
+            <Pressable
+              style={styles.retryButton}
+              onPress={() => loadAttendance()}
+            >
+              <Text style={styles.retryText}>Try again</Text>
+            </Pressable>
+          </View>
+        ) : null}
+
+        <View style={styles.historyHeader}>
+          <Text style={styles.historyTitle}>Attendance History</Text>
+          <Text style={styles.historyCount}>{records.length} records</Text>
+        </View>
+
+        {!loading && !error && records.length === 0 ? (
+          <View style={styles.emptyCard}>
+            <Text style={styles.emptyTitle}>No attendance records yet</Text>
+            <Text style={styles.emptyText}>
+              Your attendance entries will appear here after you mark attendance.
+            </Text>
+          </View>
+        ) : null}
+
+        {records.map((record, index) => (
+          <View
+            key={`${record.attendance_date}-${index}`}
+            style={styles.recordCard}
+          >
+            <View style={styles.recordIcon}>
+              <Text style={styles.recordIconText}>✓</Text>
+            </View>
+            <View style={styles.recordInfo}>
+              <Text style={styles.recordDate}>
+                {formatDate(record.attendance_date)}
+              </Text>
+              <Text style={styles.recordTime}>
+                Recorded at {formatTime(record.punch_time)}
+              </Text>
+            </View>
+            <Text style={styles.recordBadge}>Present</Text>
+          </View>
+        ))}
+      </ScrollView>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: { flex: 1, backgroundColor: "#F5F8F5" },
+  content: { padding: 22, paddingTop: 30, paddingBottom: 40 },
+  header: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    marginBottom: 24,
+  },
+  brand: { color: "#176B45", fontSize: 12, fontWeight: "800", letterSpacing: 2 },
+  heading: { color: "#183A2B", fontSize: 26, fontWeight: "800", marginTop: 5 },
+  signOutButton: {
+    paddingVertical: 9,
+    paddingHorizontal: 12,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: "#D9E3DC",
+    backgroundColor: "#FFFFFF",
+  },
+  signOutText: { color: "#176B45", fontWeight: "700" },
+  profileCard: {
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: "#FFFFFF",
+    borderRadius: 18,
+    padding: 18,
+    borderWidth: 1,
+    borderColor: "#E5ECE7",
+    marginBottom: 18,
+  },
+  avatar: {
+    width: 50,
+    height: 50,
+    borderRadius: 16,
+    backgroundColor: "#176B45",
+    alignItems: "center",
+    justifyContent: "center",
+    marginRight: 14,
+  },
+  avatarText: { color: "#FFFFFF", fontSize: 23, fontWeight: "800" },
+  profileInfo: { flex: 1 },
+  employeeName: { color: "#183A2B", fontSize: 17, fontWeight: "800" },
+  employeeCode: { color: "#64756B", fontSize: 13, marginTop: 5 },
+  statusCard: {
+    backgroundColor: "#FFFFFF",
+    borderRadius: 18,
+    padding: 20,
+    borderWidth: 1,
+    borderColor: "#E5ECE7",
+    marginBottom: 26,
+  },
+  sectionLabel: {
+    color: "#64756B",
+    fontSize: 11,
+    fontWeight: "800",
+    letterSpacing: 1.5,
+    marginBottom: 18,
+  },
+  statusLoader: { marginVertical: 10 },
+  statusRow: { flexDirection: "row", alignItems: "center" },
+  statusDot: { width: 10, height: 10, borderRadius: 5, marginRight: 10 },
+  statusDotDone: { backgroundColor: "#18864B" },
+  statusDotPending: { backgroundColor: "#D99A25" },
+  statusTitle: { color: "#183A2B", fontSize: 17, fontWeight: "800" },
+  statusDescription: { color: "#64756B", fontSize: 13, marginTop: 8, lineHeight: 19 },
+  markButton: {
+    backgroundColor: "#176B45",
+    padding: 16,
+    borderRadius: 12,
+    alignItems: "center",
+    marginTop: 22,
+  },
+  markButtonDisabled: { opacity: 0.55 },
+  markButtonText: { color: "#FFFFFF", fontSize: 15, fontWeight: "800" },
+  note: { color: "#758278", fontSize: 11, textAlign: "center", marginTop: 13 },
+  errorCard: {
+    backgroundColor: "#FFF3F0",
+    borderRadius: 14,
+    padding: 16,
+    marginBottom: 20,
+  },
+  errorTitle: { color: "#9B2C1F", fontWeight: "800", fontSize: 15 },
+  errorText: { color: "#7A342D", marginTop: 6, lineHeight: 20 },
+  retryButton: {
+    alignSelf: "flex-start",
+    backgroundColor: "#FFFFFF",
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderRadius: 9,
+    marginTop: 12,
+  },
+  retryText: { color: "#176B45", fontWeight: "700" },
+  historyHeader: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    marginBottom: 14,
+  },
+  historyTitle: { color: "#183A2B", fontSize: 20, fontWeight: "800" },
+  historyCount: { color: "#64756B", fontSize: 12 },
+  emptyCard: {
+    backgroundColor: "#FFFFFF",
+    borderRadius: 15,
+    padding: 20,
+    borderWidth: 1,
+    borderColor: "#E5ECE7",
+  },
+  emptyTitle: { color: "#183A2B", fontSize: 15, fontWeight: "700" },
+  emptyText: { color: "#64756B", fontSize: 13, lineHeight: 19, marginTop: 7 },
+  recordCard: {
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: "#FFFFFF",
+    borderRadius: 14,
+    padding: 15,
+    borderWidth: 1,
+    borderColor: "#E5ECE7",
+    marginBottom: 10,
+  },
+  recordIcon: {
+    width: 38,
+    height: 38,
+    borderRadius: 12,
+    backgroundColor: "#E5F3E9",
+    alignItems: "center",
+    justifyContent: "center",
+    marginRight: 12,
+  },
+  recordIconText: { color: "#176B45", fontSize: 18, fontWeight: "800" },
+  recordInfo: { flex: 1 },
+  recordDate: { color: "#183A2B", fontSize: 14, fontWeight: "700" },
+  recordTime: { color: "#64756B", fontSize: 12, marginTop: 5 },
+  recordBadge: { color: "#176B45", fontSize: 11, fontWeight: "800" },
+});

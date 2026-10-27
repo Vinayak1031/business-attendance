@@ -40,10 +40,6 @@ async function main() {
 
 main()
   .catch((error) => {
-    console.error("Admin setup failed:", error.message);
+    console.error("Admin setup failed:", error);
     process.exitCode = 1;
   })
-  .finally(async () => {
-    rl.close();
-    await pool.end();
-  });

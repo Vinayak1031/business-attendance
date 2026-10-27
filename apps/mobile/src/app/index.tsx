@@ -14,7 +14,7 @@ export default function HomeScreen() {
 
   return (
     <View style={styles.container}>
-      <StatusBar barStyle="dark-content" backgroundColor="#F5F8F5" />
+      <StatusBar barStyle="dark-content" />
 
       <View style={styles.header}>
         <View style={styles.logo}>
@@ -35,7 +35,7 @@ export default function HomeScreen() {
 
         <Pressable
           style={styles.employeeButton}
-          onPress={() => router.push("/employee-login")}
+          onPress={() => router.push("/employee-login" as any)}
         >
           <Text style={styles.buttonTitle}>Employee Login</Text>
           <Text style={styles.buttonSubtitle}>
@@ -45,7 +45,7 @@ export default function HomeScreen() {
 
         <Pressable
           style={styles.adminButton}
-          onPress={() => router.push("/admin-login")}
+          onPress={() => router.push("/admin-login" as any)}
         >
           <Text style={styles.adminButtonTitle}>Admin Login</Text>
           <Text style={styles.adminButtonSubtitle}>

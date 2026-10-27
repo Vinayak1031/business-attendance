@@ -154,6 +154,32 @@ app.post(
   requireRole("employee"),
   async (req, res) => {
     try {
+      const enrollment = await pool.query(
+        `SELECT face_enrollment_status, face_template
+         FROM employees
+         WHERE id = $1 AND is_active = TRUE`,
+        [req.auth.sub]
+      );
+
+      if (enrollment.rowCount === 0) {
+        return res.status(403).json({ error: "Employee account is inactive or unavailable" });
+      }
+
+      const employee = enrollment.rows[0];
+
+      if (employee.face_enrollment_status !== "approved") {
+        return res.status(403).json({
+          error: "Face enrollment must be approved before marking attendance",
+          enrollmentStatus: employee.face_enrollment_status,
+        });
+      }
+
+      if (!employee.face_template) {
+        return res.status(403).json({
+          error: "Face enrollment is missing. Please contact your administrator.",
+        });
+      }
+
       const result = await pool.query(
         `INSERT INTO attendance (employee_id, attendance_date, punch_time)
          VALUES (
@@ -179,6 +205,33 @@ app.post(
     } catch (error) {
       console.error("Attendance marking error:", error.message);
       res.status(500).json({ error: "Unable to mark attendance right now" });
+    }
+  }
+);
+
+// Employee checks their own face enrollment status.
+app.get(
+  "/attendance/face-enrollment",
+  authenticate,
+  requireRole("employee"),
+  async (req, res) => {
+    try {
+      const result = await pool.query(
+        `SELECT face_enrollment_status, face_enrollment_submitted_at,
+                (face_template IS NOT NULL) AS has_face_template
+         FROM employees
+         WHERE id = $1 AND is_active = TRUE`,
+        [req.auth.sub]
+      );
+
+      if (result.rowCount === 0) {
+        return res.status(404).json({ error: "Active employee not found" });
+      }
+
+      res.json({ enrollment: result.rows[0] });
+    } catch (error) {
+      console.error("Face enrollment status error:", error.message);
+      res.status(500).json({ error: "Unable to load face enrollment status" });
     }
   }
 );
@@ -352,6 +405,69 @@ app.get(
     } catch (error) {
       console.error("Attendance list error:", error.message);
       res.status(500).json({ error: "Unable to load attendance" });
+    }
+  }
+);
+
+// Admin lists face enrollments awaiting review.
+app.get(
+  "/admin/face-enrollments",
+  authenticate,
+  requireRole("admin"),
+  async (req, res) => {
+    try {
+      const result = await pool.query(
+        `SELECT id, employee_code, full_name, face_enrollment_status,
+                face_enrollment_submitted_at
+         FROM employees
+         WHERE face_enrollment_status IN ('pending', 'approved', 'rejected')
+         ORDER BY face_enrollment_submitted_at DESC NULLS LAST`
+      );
+      res.json({ enrollments: result.rows });
+    } catch (error) {
+      console.error("Face enrollment list error:", error.message);
+      res.status(500).json({ error: "Unable to load face enrollments" });
+    }
+  }
+);
+
+// Admin approves or rejects an enrollment only when a template exists.
+app.patch(
+  "/admin/face-enrollments/:id",
+  authenticate,
+  requireRole("admin"),
+  async (req, res) => {
+    try {
+      const employeeId = Number(req.params.id);
+      const { decision } = req.body || {};
+
+      if (!Number.isSafeInteger(employeeId) || employeeId <= 0) {
+        return res.status(400).json({ error: "Invalid employee ID" });
+      }
+      if (!["approved", "rejected"].includes(decision)) {
+        return res.status(400).json({ error: "Decision must be approved or rejected" });
+      }
+
+      const result = await pool.query(
+        `UPDATE employees
+         SET face_enrollment_status = $2
+         WHERE id = $1
+           AND is_active = TRUE
+           AND face_enrollment_status = 'pending'
+           AND ($2 = 'rejected' OR face_template IS NOT NULL)
+         RETURNING id, employee_code, full_name, face_enrollment_status`,
+        [employeeId, decision]
+      );
+
+      if (result.rowCount === 0) {
+        return res.status(409).json({
+          error: "Enrollment not pending, employee inactive, or face template missing",
+        });
+      }
+      res.json({ employee: result.rows[0] });
+    } catch (error) {
+      console.error("Face enrollment decision error:", error.message);
+      res.status(500).json({ error: "Unable to update face enrollment" });
     }
   }
 );
