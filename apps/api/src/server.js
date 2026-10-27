@@ -404,15 +404,15 @@ app.get(
       }
       const [historyResult, summaryResult] = await Promise.all([
         pool.query(
-          \`SELECT e.employee_code, e.full_name, a.attendance_date, a.punch_time, a.selfie_data_url
+          `SELECT e.employee_code, e.full_name, a.attendance_date, a.punch_time, a.selfie_data_url
            FROM attendance a
            JOIN employees e ON e.id = a.employee_id
            WHERE a.employee_id = $1
-           ORDER BY a.attendance_date DESC, a.punch_time DESC\`,
+           ORDER BY a.attendance_date DESC, a.punch_time DESC`,
           [employeeId]
         ),
         pool.query(
-          \`WITH india_today AS (
+          `WITH india_today AS (
              SELECT (NOW() AT TIME ZONE 'Asia/Kolkata')::date AS today
            ), month_days AS (
              SELECT day::date AS work_date
@@ -428,7 +428,7 @@ app.get(
            )
            SELECT
              (SELECT COUNT(*)::int FROM present_days) AS present,
-             GREATEST(0, (SELECT COUNT(*) FROM month_days) - (SELECT COUNT(*) FROM present_days))::int AS absent\`,
+             GREATEST(0, (SELECT COUNT(*) FROM month_days) - (SELECT COUNT(*) FROM present_days))::int AS absent`,
           [employeeId]
         ),
       ]);
