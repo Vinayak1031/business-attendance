@@ -14,7 +14,7 @@ if (!process.env.JWT_SECRET || !process.env.DATABASE_URL) {
 }
 
 app.use(cors());
-app.use(express.json({ limit: "20kb" }));
+app.use(express.json({ limit: "3mb" }));
 
 function createToken(userId, role) {
   return jwt.sign({ sub: String(userId), role }, process.env.JWT_SECRET, {
@@ -147,67 +147,26 @@ app.post("/auth/employee/login", async (req, res) => {
   }
 });
 
-// Employee marks attendance. The employee ID and timestamp come from the server/database.
-app.post(
-  "/attendance/mark",
-  authenticate,
-  requireRole("employee"),
-  async (req, res) => {
-    try {
-      const enrollment = await pool.query(
-        `SELECT face_enrollment_status, face_template
-         FROM employees
-         WHERE id = $1 AND is_active = TRUE`,
-        [req.auth.sub]
-      );
-
-      if (enrollment.rowCount === 0) {
-        return res.status(403).json({ error: "Employee account is inactive or unavailable" });
-      }
-
-      const employee = enrollment.rows[0];
-
-      if (employee.face_enrollment_status !== "approved") {
-        return res.status(403).json({
-          error: "Face enrollment must be approved before marking attendance",
-          enrollmentStatus: employee.face_enrollment_status,
-        });
-      }
-
-      if (!employee.face_template) {
-        return res.status(403).json({
-          error: "Face enrollment is missing. Please contact your administrator.",
-        });
-      }
-
-      const result = await pool.query(
-        `INSERT INTO attendance (employee_id, attendance_date, punch_time)
-         VALUES (
-           $1,
-           (NOW() AT TIME ZONE 'Asia/Kolkata')::date,
-           NOW()
-         )
-         ON CONFLICT (employee_id, attendance_date) DO NOTHING
-         RETURNING id, attendance_date, punch_time`,
-        [req.auth.sub]
-      );
-
-      if (result.rowCount === 0) {
-        return res.status(409).json({
-          error: "Attendance has already been marked for today",
-        });
-      }
-
-      res.status(201).json({
-        message: "Attendance marked successfully",
-        attendance: result.rows[0],
-      });
-    } catch (error) {
-      console.error("Attendance marking error:", error.message);
-      res.status(500).json({ error: "Unable to mark attendance right now" });
+// Employee marks attendance with a newly captured camera selfie.
+app.post("/attendance/mark", authenticate, requireRole("employee"), async (req, res) => {
+  try {
+    const selfie = req.body && req.body.selfie;
+    if (typeof selfie !== "string" || !selfie.startsWith("data:image/jpeg;base64,") || selfie.length > 2500000) {
+      return res.status(400).json({ error: "Capture a new photo with your camera before marking attendance." });
     }
+    const employee = await pool.query("SELECT id FROM employees WHERE id = $1 AND is_active = TRUE", [req.auth.sub]);
+    if (employee.rowCount === 0) return res.status(403).json({ error: "Employee account is inactive or unavailable" });
+    const result = await pool.query(
+      "INSERT INTO attendance (employee_id, attendance_date, punch_time, selfie_data_url) VALUES ($1, (NOW() AT TIME ZONE 'Asia/Kolkata')::date, NOW(), $2) ON CONFLICT (employee_id, attendance_date) DO NOTHING RETURNING id, attendance_date, punch_time",
+      [req.auth.sub, selfie]
+    );
+    if (result.rowCount === 0) return res.status(409).json({ error: "Attendance has already been marked for today" });
+    res.status(201).json({ message: "Attendance marked successfully", attendance: result.rows[0] });
+  } catch (error) {
+    console.error("Attendance marking error:", error.message);
+    res.status(500).json({ error: "Unable to mark attendance right now" });
   }
-);
+});
 
 // Employee checks their own face enrollment status.
 app.get(
@@ -394,7 +353,7 @@ app.get(
     try {
       const result = await pool.query(
         `SELECT a.id, e.employee_code, e.full_name,
-                a.attendance_date, a.punch_time
+                a.attendance_date, a.punch_time, a.selfie_data_url
          FROM attendance a
          JOIN employees e ON e.id = a.employee_id
          ORDER BY a.attendance_date DESC, a.punch_time DESC
