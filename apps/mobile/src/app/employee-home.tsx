@@ -1,8 +1,9 @@
 
-import React, { useCallback, useState } from "react";
+import React, { useCallback, useRef, useState } from "react";
 import {
   View,
   Text,
+  Image,
   Pressable,
   StyleSheet,
   StatusBar,
@@ -13,6 +14,7 @@ import {
 } from "react-native";
 import { useFocusEffect, useRouter } from "expo-router";
 import * as SecureStore from "expo-secure-store";
+import { CameraView, useCameraPermissions } from "expo-camera";
 
 const API_URL = "https://rrinfra-attendance-api.onrender.com";
 
@@ -56,6 +58,11 @@ export default function EmployeeHomeScreen() {
   const [marking, setMarking] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
+  const [permission, requestPermission] = useCameraPermissions();
+  const cameraRef = useRef<CameraView>(null);
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const [selfie, setSelfie] = useState<string | null>(null);
+  const [capturing, setCapturing] = useState(false);
 
   const today = new Intl.DateTimeFormat("en-CA", {
     timeZone: "Asia/Kolkata",
@@ -120,63 +127,62 @@ export default function EmployeeHomeScreen() {
     }, [loadAttendance])
   );
 
+  async function openCamera() {
+    if (!permission?.granted) {
+      const result = await requestPermission();
+      if (!result.granted) {
+        Alert.alert("Camera permission required", "Allow camera access to capture attendance.");
+        return;
+      }
+    }
+    setSelfie(null);
+    setCameraOpen(true);
+  }
+
+  async function captureSelfie() {
+    if (!cameraRef.current || capturing) return;
+    setCapturing(true);
+    try {
+      const photo = await cameraRef.current.takePictureAsync({ quality: 0.4, base64: true });
+      if (!photo?.base64) throw new Error("Photo capture failed. Please try again.");
+      setSelfie("data:image/jpeg;base64," + photo.base64);
+      setCameraOpen(false);
+    } catch (e) {
+      Alert.alert("Photo not captured", e instanceof Error ? e.message : "Please try again.");
+    } finally {
+      setCapturing(false);
+    }
+  }
+
   async function markAttendance() {
-    if (marking || markedToday) return;
-
-    Alert.alert(
-      "Mark attendance?",
-      "Do you want to record your attendance for today?",
-      [
-        { text: "Cancel", style: "cancel" },
-        {
-          text: "Confirm",
-          onPress: async () => {
-            setMarking(true);
-            try {
-              const token = await SecureStore.getItemAsync("rrinfra_employee_token");
-              if (!token) {
-                router.replace("/employee-login" as any);
-                return;
-              }
-
-              const response = await fetch(`${API_URL}/attendance/mark`, {
-                method: "POST",
-                headers: {
-                  Authorization: `Bearer ${token}`,
-                  "Content-Type": "application/json",
-                },
-                body: JSON.stringify({}),
-              });
-
-              const data = await response.json().catch(() => ({}));
-
-              if (response.status === 401 || response.status === 403) {
-                await SecureStore.deleteItemAsync("rrinfra_employee_token");
-                router.replace("/employee-login" as any);
-                return;
-              }
-
-              if (!response.ok) {
-                if (response.status === 409) {
-                  await loadAttendance(false);
-                }
-                throw new Error(data.error || "Unable to mark attendance.");
-              }
-
-              Alert.alert("Attendance marked", "Your attendance has been recorded successfully.");
-              await loadAttendance(false);
-            } catch (e) {
-              Alert.alert(
-                "Attendance not marked",
-                e instanceof Error ? e.message : "Please try again."
-              );
-            } finally {
-              setMarking(false);
-            }
-          },
-        },
-      ]
-    );
+    if (marking || markedToday || !selfie) return;
+    setMarking(true);
+    try {
+      const token = await SecureStore.getItemAsync("rrinfra_employee_token");
+      if (!token) { router.replace("/employee-login" as any); return; }
+      const response = await fetch(`${API_URL}/attendance/mark`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ selfie }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (response.status === 401 || response.status === 403) {
+        await SecureStore.deleteItemAsync("rrinfra_employee_token");
+        router.replace("/employee-login" as any);
+        return;
+      }
+      if (!response.ok) {
+        if (response.status === 409) await loadAttendance(false);
+        throw new Error(data.error || "Unable to mark attendance.");
+      }
+      setSelfie(null);
+      Alert.alert("Attendance marked", "Attendance and selfie saved successfully.");
+      await loadAttendance(false);
+    } catch (e) {
+      Alert.alert("Attendance not marked", e instanceof Error ? e.message : "Please try again.");
+    } finally {
+      setMarking(false);
+    }
   }
 
   async function signOut() {
@@ -251,26 +257,38 @@ export default function EmployeeHomeScreen() {
             </>
           )}
 
-          <Pressable
-            style={[
-              styles.markButton,
-              (markedToday || marking || loading || Boolean(error)) &&
-                styles.markButtonDisabled,
-            ]}
-            onPress={markAttendance}
-            disabled={markedToday || marking || loading || Boolean(error)}
-          >
-            {marking ? (
-              <ActivityIndicator color="#FFFFFF" />
-            ) : (
-              <Text style={styles.markButtonText}>
-                {markedToday ? "Attendance Already Marked" : "Mark Attendance"}
-              </Text>
-            )}
-          </Pressable>
+          {cameraOpen ? (
+            <View style={styles.cameraWrap}>
+              <CameraView ref={cameraRef} style={styles.camera} facing="front" />
+              <Pressable style={styles.markButton} onPress={captureSelfie} disabled={capturing}>
+                {capturing ? <ActivityIndicator color="#FFFFFF" /> : <Text style={styles.markButtonText}>Capture Photo</Text>}
+              </Pressable>
+              <Pressable style={styles.cancelPhotoButton} onPress={() => setCameraOpen(false)}>
+                <Text style={styles.cancelPhotoText}>Cancel</Text>
+              </Pressable>
+            </View>
+          ) : selfie ? (
+            <View style={styles.cameraWrap}>
+              <Image source={{ uri: selfie }} style={styles.selfiePreview} />
+              <Pressable style={styles.markButton} onPress={markAttendance} disabled={marking}>
+                {marking ? <ActivityIndicator color="#FFFFFF" /> : <Text style={styles.markButtonText}>Confirm & Mark Attendance</Text>}
+              </Pressable>
+              <Pressable style={styles.cancelPhotoButton} onPress={() => setSelfie(null)}>
+                <Text style={styles.cancelPhotoText}>Retake Photo</Text>
+              </Pressable>
+            </View>
+          ) : (
+            <Pressable
+              style={[styles.markButton, (markedToday || marking || loading || Boolean(error)) && styles.markButtonDisabled]}
+              onPress={openCamera}
+              disabled={markedToday || marking || loading || Boolean(error)}
+            >
+              {marking ? <ActivityIndicator color="#FFFFFF" /> : <Text style={styles.markButtonText}>{markedToday ? "Attendance Already Marked" : "Capture Photo & Mark Attendance"}</Text>}
+            </Pressable>
+          )}
 
           <Text style={styles.note}>
-            Attendance is recorded using the server's date and time.
+            A new camera photo is required. Gallery uploads are not allowed.
           </Text>
         </View>
 
@@ -398,6 +416,11 @@ const styles = StyleSheet.create({
     marginTop: 22,
   },
   markButtonDisabled: { opacity: 0.55 },
+  cameraWrap: { marginTop: 18 },
+  camera: { width: "100%", height: 320, borderRadius: 12, overflow: "hidden" },
+  selfiePreview: { width: "100%", height: 320, borderRadius: 12 },
+  cancelPhotoButton: { alignItems: "center", padding: 12 },
+  cancelPhotoText: { color: "#64756B", fontWeight: "700" },
   markButtonText: { color: "#FFFFFF", fontSize: 15, fontWeight: "800" },
   note: { color: "#758278", fontSize: 11, textAlign: "center", marginTop: 13 },
   errorCard: {
