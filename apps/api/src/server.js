@@ -1,10 +1,12 @@
 require("dotenv").config();
 
+const crypto = require("crypto");
 const express = require("express");
 const cors = require("cors");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const pool = require("./db/pool");
+const { createLoginLimiter, sendLocked } = require("./login-limiter");
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -16,8 +18,16 @@ if (!process.env.JWT_SECRET || !process.env.DATABASE_URL) {
 app.use(cors());
 app.use(express.json({ limit: "3mb" }));
 
-function createToken(userId, role) {
-  return jwt.sign({ sub: String(userId), role }, process.env.JWT_SECRET, {
+const adminLogins = createLoginLimiter();
+const employeeLogins = createLoginLimiter();
+
+// Ties an employee's login to their current PIN, so a PIN reset signs them out.
+function pinVersion(pinHash) {
+  return crypto.createHash("sha256").update(pinHash).digest("hex").slice(0, 16);
+}
+
+function createToken(userId, role, claims = {}) {
+  return jwt.sign({ ...claims, sub: String(userId), role }, process.env.JWT_SECRET, {
     expiresIn: "8h",
   });
 }
@@ -47,6 +57,28 @@ function requireRole(role) {
   };
 }
 
+// Tokens last 8 hours, so check that the account has not been deactivated
+// and its PIN has not been reset since.
+async function requireActiveEmployee(req, res, next) {
+  try {
+    const result = await pool.query(
+      "SELECT pin_hash FROM employees WHERE id = $1 AND is_active = TRUE",
+      [req.auth.sub]
+    );
+    if (result.rowCount === 0) {
+      return res.status(403).json({ error: "Employee account is inactive or unavailable" });
+    }
+    const pinHash = result.rows[0].pin_hash;
+    if (!pinHash || req.auth.pinVersion !== pinVersion(pinHash)) {
+      return res.status(401).json({ error: "Please sign in again" });
+    }
+  } catch (error) {
+    console.error("Employee status check error:", error.message);
+    return res.status(500).json({ error: "Unable to check your account right now" });
+  }
+  next();
+}
+
 app.get("/", (req, res) => {
   res.json({ message: "RR Infra Attendance API is running" });
 });
@@ -74,6 +106,9 @@ app.post("/auth/admin/login", async (req, res) => {
       return res.status(400).json({ error: "Enter a valid username and password" });
     }
 
+    const waitMs = adminLogins.attempt(username);
+    if (waitMs > 0) return sendLocked(res, waitMs);
+
     const result = await pool.query(
       `SELECT id, username, password_hash
        FROM admins
@@ -90,6 +125,7 @@ app.post("/auth/admin/login", async (req, res) => {
       return res.status(401).json({ error: "Invalid username or password" });
     }
 
+    adminLogins.succeed(username);
     res.json({
       message: "Admin login successful",
       token: createToken(admin.id, "admin"),
@@ -115,6 +151,9 @@ app.post("/auth/employee/login", async (req, res) => {
       return res.status(400).json({ error: "Enter a valid employee code and 4–8 digit PIN" });
     }
 
+    const waitMs = employeeLogins.attempt(employeeCode);
+    if (waitMs > 0) return sendLocked(res, waitMs);
+
     const result = await pool.query(
       `SELECT id, employee_code, full_name, pin_hash
        FROM employees
@@ -131,9 +170,12 @@ app.post("/auth/employee/login", async (req, res) => {
       return res.status(401).json({ error: "Invalid employee code or PIN" });
     }
 
+    employeeLogins.succeed(employeeCode);
     res.json({
       message: "Employee login successful",
-      token: createToken(employee.id, "employee"),
+      token: createToken(employee.id, "employee", {
+        pinVersion: pinVersion(employee.pin_hash),
+      }),
       user: {
         id: employee.id,
         employeeCode: employee.employee_code,
@@ -148,14 +190,12 @@ app.post("/auth/employee/login", async (req, res) => {
 });
 
 // Employee marks attendance with a newly captured camera selfie.
-app.post("/attendance/mark", authenticate, requireRole("employee"), async (req, res) => {
+app.post("/attendance/mark", authenticate, requireRole("employee"), requireActiveEmployee, async (req, res) => {
   try {
     const selfie = req.body && req.body.selfie;
     if (typeof selfie !== "string" || !selfie.startsWith("data:image/jpeg;base64,") || selfie.length > 2500000) {
       return res.status(400).json({ error: "Capture a new photo with your camera before marking attendance." });
     }
-    const employee = await pool.query("SELECT id FROM employees WHERE id = $1 AND is_active = TRUE", [req.auth.sub]);
-    if (employee.rowCount === 0) return res.status(403).json({ error: "Employee account is inactive or unavailable" });
     const result = await pool.query(
       "INSERT INTO attendance (employee_id, attendance_date, punch_time, selfie_data_url) VALUES ($1, (NOW() AT TIME ZONE 'Asia/Kolkata')::date, NOW(), $2) ON CONFLICT (employee_id, attendance_date) DO NOTHING RETURNING id, attendance_date, punch_time",
       [req.auth.sub, selfie]
@@ -173,6 +213,7 @@ app.get(
   "/attendance/face-enrollment",
   authenticate,
   requireRole("employee"),
+  requireActiveEmployee,
   async (req, res) => {
     try {
       const result = await pool.query(
@@ -200,6 +241,7 @@ app.get(
   "/attendance/mine",
   authenticate,
   requireRole("employee"),
+  requireActiveEmployee,
   async (req, res) => {
     try {
       const result = await pool.query(
@@ -255,8 +297,9 @@ app.post(
         return res.status(400).json({ error: "Invalid phone number" });
       }
 
-      if (!/^\d{4,8}$/.test(pin)) {
-        return res.status(400).json({ error: "PIN must contain 4–8 digits" });
+      // Older accounts may still log in with a 4 or 5 digit PIN.
+      if (!/^\d{6,8}$/.test(pin)) {
+        return res.status(400).json({ error: "PIN must contain 6–8 digits" });
       }
 
       const pinHash = await bcrypt.hash(pin, 12);
@@ -363,6 +406,45 @@ app.patch(
     }
   }
 );
+
+// Admin sets a new PIN for any employee. Attendance history is kept.
+app.patch(
+  "/admin/employees/:id/pin",
+  authenticate,
+  requireRole("admin"),
+  async (req, res) => {
+    try {
+      const employeeId = Number(req.params.id);
+      const { pin } = req.body || {};
+
+      if (!Number.isSafeInteger(employeeId) || employeeId <= 0) {
+        return res.status(400).json({ error: "Invalid employee ID" });
+      }
+      if (typeof pin !== "string" || !/^\d{6,8}$/.test(pin)) {
+        return res.status(400).json({ error: "PIN must contain 6–8 digits" });
+      }
+
+      const result = await pool.query(
+        `UPDATE employees
+         SET pin_hash = $2
+         WHERE id = $1
+         RETURNING id, employee_code, full_name`,
+        [employeeId, await bcrypt.hash(pin, 12)]
+      );
+      if (result.rowCount === 0) {
+        return res.status(404).json({ error: "Employee not found" });
+      }
+
+      // Let the employee in straight away if wrong PINs had locked them out.
+      employeeLogins.succeed(result.rows[0].employee_code);
+      res.json({ message: "PIN reset successfully", employee: result.rows[0] });
+    } catch (error) {
+      console.error("PIN reset error:", error.message);
+      res.status(500).json({ error: "Unable to reset PIN" });
+    }
+  }
+);
+
 // Admin views all employee accounts.
 app.get(
   "/admin/employees",
@@ -404,7 +486,8 @@ app.get(
       }
       const [historyResult, summaryResult] = await Promise.all([
         pool.query(
-          `SELECT e.employee_code, e.full_name, a.attendance_date, a.punch_time, a.selfie_data_url
+          `SELECT a.id, e.employee_code, e.full_name, a.attendance_date, a.punch_time,
+                  (a.selfie_data_url IS NOT NULL) AS has_selfie
            FROM attendance a
            JOIN employees e ON e.id = a.employee_id
            WHERE a.employee_id = $1
@@ -412,23 +495,29 @@ app.get(
           [employeeId]
         ),
         pool.query(
-          `WITH india_today AS (
-             SELECT (NOW() AT TIME ZONE 'Asia/Kolkata')::date AS today
-           ), month_days AS (
-             SELECT day::date AS work_date
-             FROM india_today,
-                  generate_series(date_trunc('month', today)::date, today, interval '1 day') AS day
-             WHERE EXTRACT(DOW FROM day) <> 0
-           ), present_days AS (
-             SELECT DISTINCT attendance_date
-             FROM attendance
-             WHERE employee_id = $1
-               AND attendance_date >= date_trunc('month', (NOW() AT TIME ZONE 'Asia/Kolkata'))::date
-               AND attendance_date <= (NOW() AT TIME ZONE 'Asia/Kolkata')::date
+          // Absences are Monday–Saturday dates with no attendance, counted from the
+          // day the account was created. Today only counts once it is over.
+          `WITH bounds AS (
+             SELECT
+               (NOW() AT TIME ZONE 'Asia/Kolkata')::date AS today,
+               date_trunc('month', NOW() AT TIME ZONE 'Asia/Kolkata')::date AS month_start,
+               (created_at AT TIME ZONE 'Asia/Kolkata')::date AS joined
+             FROM employees
+             WHERE id = $1
            )
            SELECT
-             (SELECT COUNT(*)::int FROM present_days) AS present,
-             GREATEST(0, (SELECT COUNT(*) FROM month_days) - (SELECT COUNT(*) FROM present_days))::int AS absent`,
+             (SELECT COUNT(*)::int
+              FROM attendance a
+              WHERE a.employee_id = $1
+                AND a.attendance_date BETWEEN b.month_start AND b.today) AS present,
+             (SELECT COUNT(*)::int
+              FROM generate_series(GREATEST(b.month_start, b.joined), b.today - 1, interval '1 day') AS day
+              WHERE EXTRACT(DOW FROM day) <> 0
+                AND NOT EXISTS (
+                  SELECT 1 FROM attendance a
+                  WHERE a.employee_id = $1 AND a.attendance_date = day::date
+                )) AS absent
+           FROM bounds b`,
           [employeeId]
         ),
       ]);
@@ -453,7 +542,8 @@ app.get(
     try {
       const result = await pool.query(
         `SELECT a.id, e.employee_code, e.full_name,
-                a.attendance_date, a.punch_time, a.selfie_data_url
+                a.attendance_date, a.punch_time,
+                (a.selfie_data_url IS NOT NULL) AS has_selfie
          FROM attendance a
          JOIN employees e ON e.id = a.employee_id
          ORDER BY a.attendance_date DESC, a.punch_time DESC
@@ -464,6 +554,34 @@ app.get(
     } catch (error) {
       console.error("Attendance list error:", error.message);
       res.status(500).json({ error: "Unable to load attendance" });
+    }
+  }
+);
+
+// Admin loads one attendance photo. Lists leave photos out to stay small.
+app.get(
+  "/admin/attendance/:id/selfie",
+  authenticate,
+  requireRole("admin"),
+  async (req, res) => {
+    try {
+      const attendanceId = Number(req.params.id);
+      if (!Number.isSafeInteger(attendanceId) || attendanceId <= 0) {
+        return res.status(400).json({ error: "Invalid attendance ID" });
+      }
+
+      const result = await pool.query(
+        "SELECT selfie_data_url FROM attendance WHERE id = $1",
+        [attendanceId]
+      );
+      if (!result.rows[0]?.selfie_data_url) {
+        return res.status(404).json({ error: "Photo not found" });
+      }
+
+      res.json({ selfie: result.rows[0].selfie_data_url });
+    } catch (error) {
+      console.error("Attendance photo error:", error.message);
+      res.status(500).json({ error: "Unable to load photo" });
     }
   }
 );
@@ -535,6 +653,10 @@ app.use((req, res) => {
   res.status(404).json({ error: "Route not found" });
 });
 
-app.listen(PORT, "0.0.0.0", () => {
-  console.log(`RR Infra Attendance API running on port ${PORT}`);
-});
+if (require.main === module) {
+  app.listen(PORT, "0.0.0.0", () => {
+    console.log(`RR Infra Attendance API running on port ${PORT}`);
+  });
+}
+
+module.exports = app;
