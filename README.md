@@ -65,7 +65,7 @@ matters, so that nobody is sent to a download that is not there yet:
 - Absences are Monday to Saturday dates in the current month with no attendance,
   from the day the employee's account was created (or the next day, if it was
   created after that day's cutoff).
-- Attendance closes at 10:00 AM. Anyone who has not marked it by then is absent
+- Attendance closes at 10:15 AM. Anyone who has not marked it by then is absent
   for that day. The time is set in `apps/api/src/attendance-rules.js`.
 - Five login attempts without success lock that account for 15 minutes. Repeated
   locks get longer, up to 4 hours. Restarting the API clears them.

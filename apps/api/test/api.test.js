@@ -188,7 +188,7 @@ async function addEmployeeSince(code, createdAt) {
 }
 
 // December 2026: the 6th, 13th and 20th are Sundays, and today is Wednesday the 23rd.
-test("monthly absences skip Sundays and days before joining, and add today at 10 AM", async () => {
+test("monthly absences skip Sundays and days before joining, and add today at 10:15 AM", async () => {
   const summary = async (id) =>
     (await call("GET", `/admin/employees/${id}/attendance`, { token: adminToken })).data.summary;
   const attend = (id, dates) =>
@@ -200,18 +200,18 @@ test("monthly absences skip Sundays and days before joining, and add today at 10
 
   const sundays = await addEmployeeSince("SUMSUN", "2020-01-01T09:00:00");
   await attend(sundays, ["2026-12-06", "2026-12-13", "2026-12-20", "2026-11-30"]);
-  const joinedEarly = await addEmployeeSince("SUMEARLY", "2026-12-21T09:59:00");
-  const joinedLate = await addEmployeeSince("SUMLATE", "2026-12-21T10:00:00");
+  const joinedEarly = await addEmployeeSince("SUMEARLY", "2026-12-21T10:14:00");
+  const joinedLate = await addEmployeeSince("SUMLATE", "2026-12-21T10:15:00");
   const presentToday = await addEmployeeSince("SUMTODAY", "2026-12-22T09:00:00");
   await attend(presentToday, ["2026-12-22", "2026-12-23"]);
 
-  setTime("2026-12-23T09:59:59");
+  setTime("2026-12-23T10:14:59");
   assert.deepEqual(await summary(sundays), { present: 3, absent: 19 });
   assert.deepEqual(await summary(joinedEarly), { present: 0, absent: 2 });
   assert.deepEqual(await summary(joinedLate), { present: 0, absent: 1 });
   assert.deepEqual(await summary(presentToday), { present: 2, absent: 0 });
 
-  setTime("2026-12-23T10:00:00");
+  setTime("2026-12-23T10:15:00");
   assert.deepEqual(await summary(sundays), { present: 3, absent: 20 });
   assert.deepEqual(await summary(joinedEarly), { present: 0, absent: 3 });
   assert.deepEqual(await summary(joinedLate), { present: 0, absent: 2 });
@@ -219,10 +219,10 @@ test("monthly absences skip Sundays and days before joining, and add today at 10
   setTime("2026-12-23T09:00:00");
 });
 
-test("attendance closes at 10 AM and anyone unmarked becomes absent", async () => {
+test("attendance closes at 10:15 AM and anyone unmarked becomes absent", async () => {
   await addEmployeeSince("ONTIME", "2026-12-01T09:00:00");
   await addEmployeeSince("TOOLATE", "2026-12-01T09:00:00");
-  await addEmployeeSince("NEWTODAY", "2026-12-23T11:00:00");
+  await addEmployeeSince("NEWTODAY", "2026-12-23T12:00:00");
   const tokens = {};
   for (const code of ["ONTIME", "TOOLATE", "NEWTODAY"]) {
     tokens[code] = (await login(code)).data.token;
@@ -237,14 +237,14 @@ test("attendance closes at 10 AM and anyone unmarked becomes absent", async () =
     return mine;
   };
 
-  setTime("2026-12-23T09:59:59");
+  setTime("2026-12-23T10:14:59");
   assert.equal(await status("ONTIME"), "pending");
   assert.equal((await mark("ONTIME")).status, 201);
 
-  setTime("2026-12-23T10:00:00");
+  setTime("2026-12-23T10:15:00");
   const late = await mark("TOOLATE");
   assert.equal(late.status, 409);
-  assert.match(late.data.error, /10:00 AM/);
+  assert.match(late.data.error, /10:15 AM/);
   assert.equal(await status("ONTIME"), "present");
   assert.equal(await status("TOOLATE"), "absent");
   assert.equal(await status("NEWTODAY"), "closed");
@@ -255,7 +255,7 @@ test("attendance closes at 10 AM and anyone unmarked becomes absent", async () =
   assert.equal(await status("TOOLATE"), "pending");
   assert.equal((await mark("TOOLATE")).status, 201);
 
-  setTime("2026-12-27T11:00:00"); // Sunday
+  setTime("2026-12-27T12:00:00"); // Sunday
   assert.equal(await status("TOOLATE"), "closed");
   setTime("2026-12-23T09:00:00");
 });

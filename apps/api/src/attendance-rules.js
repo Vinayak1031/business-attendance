@@ -1,6 +1,6 @@
 // Attendance closes at this time every day, in India time. To change it, edit both lines.
-const CUTOFF = "10:00";
-const CUTOFF_LABEL = "10:00 AM";
+const CUTOFF = "10:15";
+const CUTOFF_LABEL = "10:15 AM";
 
 const INDIA_OFFSET_MS = 5.5 * 60 * 60 * 1000;
 

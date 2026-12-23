@@ -58,7 +58,7 @@ export default function EmployeeHomeScreen() {
   const [employee, setEmployee] = useState<EmployeeUser>({});
   const [records, setRecords] = useState<AttendanceRecord[]>([]);
   const [todayStatus, setTodayStatus] = useState<TodayStatus>("pending");
-  const [cutoff, setCutoff] = useState("10:00 AM");
+  const [cutoff, setCutoff] = useState("10:15 AM");
   const [loading, setLoading] = useState(true);
   const [marking, setMarking] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
