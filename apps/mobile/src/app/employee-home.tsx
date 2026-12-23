@@ -1,5 +1,5 @@
 
-import React, { useCallback, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   View,
   Text,
@@ -8,6 +8,7 @@ import {
   StyleSheet,
   StatusBar,
   Alert,
+  AppState,
   ScrollView,
   ActivityIndicator,
   RefreshControl,
@@ -22,6 +23,8 @@ type AttendanceRecord = {
   attendance_date: string;
   punch_time: string;
 };
+
+type TodayStatus = "present" | "pending" | "absent" | "closed";
 
 type EmployeeUser = {
   fullName?: string;
@@ -54,6 +57,8 @@ export default function EmployeeHomeScreen() {
   const router = useRouter();
   const [employee, setEmployee] = useState<EmployeeUser>({});
   const [records, setRecords] = useState<AttendanceRecord[]>([]);
+  const [todayStatus, setTodayStatus] = useState<TodayStatus>("pending");
+  const [cutoff, setCutoff] = useState("10:00 AM");
   const [loading, setLoading] = useState(true);
   const [marking, setMarking] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -64,17 +69,30 @@ export default function EmployeeHomeScreen() {
   const [selfie, setSelfie] = useState<string | null>(null);
   const [capturing, setCapturing] = useState(false);
 
-  const today = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Kolkata",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(new Date());
-
-  const markedToday = records.some((record) => {
-    const value = record.attendance_date;
-    return value === today || value.slice(0, 10) === today;
-  });
+  const markedToday = todayStatus === "present";
+  const canMark = todayStatus === "pending";
+  const statusText = {
+    present: {
+      title: "Attendance completed",
+      description: "Your attendance for today is recorded.",
+      button: "Attendance Already Marked",
+    },
+    pending: {
+      title: "Not marked yet",
+      description: `Mark your attendance before ${cutoff}. After that you will be marked absent.`,
+      button: "Capture Photo & Mark Attendance",
+    },
+    absent: {
+      title: "Absent",
+      description: `Attendance closed at ${cutoff} and yours was not marked today.`,
+      button: "Attendance Closed",
+    },
+    closed: {
+      title: "Attendance closed",
+      description: `Attendance closed at ${cutoff}. You are not counted absent today.`,
+      button: "Attendance Closed",
+    },
+  }[todayStatus];
 
   const loadAttendance = useCallback(async (showSpinner = true) => {
     if (showSpinner) setLoading(true);
@@ -104,6 +122,8 @@ export default function EmployeeHomeScreen() {
       }
 
       setRecords(Array.isArray(data.attendance) ? data.attendance : []);
+      if (data.todayStatus) setTodayStatus(data.todayStatus);
+      if (data.cutoff) setCutoff(data.cutoff);
 
       const savedUser = await SecureStore.getItemAsync("rrinfra_employee_user");
       if (savedUser) {
@@ -126,6 +146,14 @@ export default function EmployeeHomeScreen() {
       loadAttendance();
     }, [loadAttendance])
   );
+
+  // Reopening the app may be on a new day or after the cutoff, so refresh.
+  useEffect(() => {
+    const subscription = AppState.addEventListener("change", (state) => {
+      if (state === "active") loadAttendance(false);
+    });
+    return () => subscription.remove();
+  }, [loadAttendance]);
 
   async function openCamera() {
     if (!permission?.granted) {
@@ -155,7 +183,7 @@ export default function EmployeeHomeScreen() {
   }
 
   async function markAttendance() {
-    if (marking || markedToday || !selfie) return;
+    if (marking || !canMark || !selfie) return;
     setMarking(true);
     try {
       const token = await SecureStore.getItemAsync("rrinfra_employee_token");
@@ -172,7 +200,10 @@ export default function EmployeeHomeScreen() {
         return;
       }
       if (!response.ok) {
-        if (response.status === 409) await loadAttendance(false);
+        if (response.status === 409) {
+          setSelfie(null);
+          await loadAttendance(false);
+        }
         throw new Error(data.error || "Unable to mark attendance.");
       }
       setSelfie(null);
@@ -242,17 +273,19 @@ export default function EmployeeHomeScreen() {
                 <View
                   style={[
                     styles.statusDot,
-                    markedToday ? styles.statusDotDone : styles.statusDotPending,
+                    markedToday
+                      ? styles.statusDotDone
+                      : todayStatus === "absent"
+                        ? styles.statusDotAbsent
+                        : styles.statusDotPending,
                   ]}
                 />
                 <Text style={styles.statusTitle}>
-                  {markedToday ? "Attendance completed" : "Not marked yet"}
+                  {statusText.title}
                 </Text>
               </View>
               <Text style={styles.statusDescription}>
-                {markedToday
-                  ? "Your attendance for today is recorded."
-                  : "Mark your attendance when you are ready."}
+                {statusText.description}
               </Text>
             </>
           )}
@@ -279,11 +312,11 @@ export default function EmployeeHomeScreen() {
             </View>
           ) : (
             <Pressable
-              style={[styles.markButton, (markedToday || marking || loading || Boolean(error)) && styles.markButtonDisabled]}
+              style={[styles.markButton, (!canMark || marking || loading || Boolean(error)) && styles.markButtonDisabled]}
               onPress={openCamera}
-              disabled={markedToday || marking || loading || Boolean(error)}
+              disabled={!canMark || marking || loading || Boolean(error)}
             >
-              {marking ? <ActivityIndicator color="#FFFFFF" /> : <Text style={styles.markButtonText}>{markedToday ? "Attendance Already Marked" : "Capture Photo & Mark Attendance"}</Text>}
+              {marking ? <ActivityIndicator color="#FFFFFF" /> : <Text style={styles.markButtonText}>{statusText.button}</Text>}
             </Pressable>
           )}
 
@@ -405,6 +438,7 @@ const styles = StyleSheet.create({
   statusRow: { flexDirection: "row", alignItems: "center" },
   statusDot: { width: 10, height: 10, borderRadius: 5, marginRight: 10 },
   statusDotDone: { backgroundColor: "#18864B" },
+  statusDotAbsent: { backgroundColor: "#B42318" },
   statusDotPending: { backgroundColor: "#D99A25" },
   statusTitle: { color: "#183A2B", fontSize: 17, fontWeight: "800" },
   statusDescription: { color: "#64756B", fontSize: 13, marginTop: 8, lineHeight: 19 },
