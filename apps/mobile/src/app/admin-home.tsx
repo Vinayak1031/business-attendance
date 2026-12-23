@@ -68,6 +68,8 @@ export default function AdminHomeScreen() {
   const [pinEmployee, setPinEmployee] = useState<Employee | null>(null);
   const [newPin, setNewPin] = useState("");
   const [resettingPin, setResettingPin] = useState(false);
+  // Dates the admin has opened or closed. Untouched dates use the default below.
+  const [toggledDates, setToggledDates] = useState<Record<string, boolean>>({});
   const [loadingPhotoId, setLoadingPhotoId] = useState<Attendance["id"] | null>(null);
   const [photo, setPhoto] = useState<{ uri: string; record: Attendance } | null>(null);
 
@@ -355,6 +357,30 @@ export default function AdminHomeScreen() {
     });
   }
 
+  function formatDayHeading(value: string) {
+    const day = formatDate(value);
+    if (day === formatDate(new Date().toISOString())) return `Today, ${day}`;
+
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return day;
+    const weekday = date.toLocaleDateString("en-IN", {
+      weekday: "long",
+      timeZone: "Asia/Kolkata",
+    });
+    return `${weekday}, ${day}`;
+  }
+
+  // Records arrive newest first, so the dates stay in that order too.
+  function groupByDate(records: Attendance[]) {
+    const groups = new Map<string, Attendance[]>();
+    for (const record of records) {
+      const group = groups.get(record.attendance_date);
+      if (group) group.push(record);
+      else groups.set(record.attendance_date, [record]);
+    }
+    return [...groups.entries()];
+  }
+
   function formatTime(value: string) {
     const date = new Date(value);
     if (Number.isNaN(date.getTime())) return value;
@@ -625,33 +651,39 @@ export default function AdminHomeScreen() {
             </Text>
           </View>
         ) : (
-          attendance.map((record, index) => (
-            <View
-              key={`${record.employee_code}-${record.attendance_date}-${index}`}
-              style={styles.attendanceCard}
-            >
-              <View style={styles.employeeAvatar}>
-                <Text style={styles.employeeAvatarText}>
-                  {(record.full_name || "E").charAt(0).toUpperCase()}
-                </Text>
+          groupByDate(attendance).map(([date, records], index) => {
+            // The latest date starts open and older dates start closed.
+            const isOpen = toggledDates[date] ?? index === 0;
+            return (
+              <View key={date} style={styles.dateGroup}>
+                <Pressable
+                  style={styles.dateHeader}
+                  onPress={() => setToggledDates((current) => ({ ...current, [date]: !isOpen }))}
+                  accessibilityRole="button"
+                  accessibilityState={{ expanded: isOpen }}
+                >
+                  <Text style={styles.dateTitle}>{formatDayHeading(date)}</Text>
+                  <Text style={styles.dateCount}>{records.length} present</Text>
+                  <Text style={styles.dateArrow}>{isOpen ? "▲" : "▼"}</Text>
+                </Pressable>
+
+                {isOpen
+                  ? records.map((record) => (
+                      <View key={String(record.id)} style={styles.dateRecord}>
+                        <View style={styles.employeeInfo}>
+                          <Text style={styles.employeeName}>{record.full_name}</Text>
+                          <Text style={styles.employeePhone}>
+                            {record.employee_code} · {formatTime(record.punch_time)}
+                          </Text>
+                        </View>
+                        {renderPhotoButton(record)}
+                        <Text style={styles.presentBadge}>Present</Text>
+                      </View>
+                    ))
+                  : null}
               </View>
-
-              <View style={styles.employeeInfo}>
-                <Text style={styles.employeeName}>{record.full_name}</Text>
-                <Text style={styles.employeeCode}>
-                  {record.employee_code}
-                </Text>
-                <Text style={styles.employeePhone}>
-                  {formatDate(record.attendance_date)} ·{" "}
-                  {formatTime(record.punch_time)}
-                </Text>
-              </View>
-
-              {renderPhotoButton(record)}
-
-              <Text style={styles.presentBadge}>Present</Text>
-            </View>
-          ))
+            );
+          })
         )}
       </ScrollView>
 
@@ -852,16 +884,12 @@ const styles = StyleSheet.create({
   modalCard: { backgroundColor: "#FFFFFF", borderRadius: 18, padding: 18 },
   photoImage: { width: "100%", height: 380, borderRadius: 12, marginVertical: 16, backgroundColor: "#E5ECE7" },
   modalButton: { backgroundColor: "#176B45", padding: 15, borderRadius: 12, alignItems: "center" },
-  attendanceCard: {
-    flexDirection: "row",
-    alignItems: "center",
-    backgroundColor: "#FFFFFF",
-    borderRadius: 14,
-    padding: 14,
-    borderWidth: 1,
-    borderColor: "#E5ECE7",
-    marginBottom: 10,
-  },
+  dateGroup: { backgroundColor: "#FFFFFF", borderRadius: 14, borderWidth: 1, borderColor: "#E5ECE7", marginBottom: 10, overflow: "hidden" },
+  dateHeader: { flexDirection: "row", alignItems: "center", padding: 14, backgroundColor: "#E5F3E9" },
+  dateTitle: { flex: 1, color: "#183A2B", fontSize: 14, fontWeight: "800" },
+  dateCount: { color: "#176B45", fontSize: 12, fontWeight: "700", marginLeft: 8 },
+  dateArrow: { color: "#176B45", fontSize: 11, marginLeft: 10 },
+  dateRecord: { flexDirection: "row", alignItems: "center", padding: 14, borderTopWidth: 1, borderTopColor: "#E5ECE7" },
   employeeAvatar: {
     width: 40,
     height: 40,
