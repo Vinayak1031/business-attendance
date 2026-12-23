@@ -39,7 +39,7 @@ export default function HomeScreen() {
         >
           <Text style={styles.buttonTitle}>Employee Login</Text>
           <Text style={styles.buttonSubtitle}>
-            Mark attendance using face verification
+            Mark attendance with a selfie
           </Text>
         </Pressable>
 

@@ -43,3 +43,7 @@ main()
     console.error("Admin setup failed:", error);
     process.exitCode = 1;
   })
+  .finally(() => {
+    rl.close();
+    return pool.end();
+  });

@@ -26,7 +26,6 @@ export default function RootLayout() {
         <Stack.Screen name="admin-login" />
         <Stack.Screen name="employee-home" />
         <Stack.Screen name="admin-home" />
-        <Stack.Screen name="explore" />
       </Stack>
     </>
   );

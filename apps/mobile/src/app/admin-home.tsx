@@ -4,6 +4,7 @@ import {
   View,
   Text,
   Image,
+  Modal,
   TextInput,
   Pressable,
   ScrollView,
@@ -27,11 +28,12 @@ type Employee = {
 };
 
 type Attendance = {
+  id: number | string;
   employee_code: string;
   full_name: string;
   attendance_date: string;
   punch_time: string;
-  selfie_data_url?: string | null;
+  has_selfie?: boolean;
 };
 
 export default function AdminHomeScreen() {
@@ -54,6 +56,8 @@ export default function AdminHomeScreen() {
   const [phone, setPhone] = useState("");
   const [pin, setPin] = useState("");
   const [error, setError] = useState("");
+  const [loadingPhotoId, setLoadingPhotoId] = useState<Attendance["id"] | null>(null);
+  const [photo, setPhoto] = useState<{ uri: string; record: Attendance } | null>(null);
 
   const request = useCallback(
     async (path: string, options: RequestInit = {}) => {
@@ -151,6 +155,35 @@ export default function AdminHomeScreen() {
     }
   }
 
+  async function viewPhoto(record: Attendance) {
+    if (loadingPhotoId !== null) return;
+    setLoadingPhotoId(record.id);
+    try {
+      const data = await request(`/admin/attendance/${record.id}/selfie`);
+      setPhoto({ uri: data.selfie, record });
+    } catch (e) {
+      Alert.alert("Photo unavailable", e instanceof Error ? e.message : "Could not load the photo.");
+    } finally {
+      setLoadingPhotoId(null);
+    }
+  }
+
+  function renderPhotoButton(record: Attendance) {
+    if (!record.has_selfie) return null;
+    const isLoading = loadingPhotoId === record.id;
+    return (
+      <Pressable
+        style={styles.photoButton}
+        disabled={loadingPhotoId !== null}
+        onPress={() => viewPhoto(record)}
+        accessibilityRole="button"
+        accessibilityLabel={`View attendance photo for ${record.full_name}`}
+      >
+        <Text style={styles.photoButtonText}>{isLoading ? "Loading…" : "View photo"}</Text>
+      </Pressable>
+    );
+  }
+
   async function addEmployee() {
     if (
       !employeeCode.trim() ||
@@ -162,8 +195,8 @@ export default function AdminHomeScreen() {
       return;
     }
 
-    if (!/^\d{4,8}$/.test(pin)) {
-      Alert.alert("Invalid PIN", "PIN must contain 4–8 digits.");
+    if (!/^\d{6,8}$/.test(pin)) {
+      Alert.alert("Invalid PIN", "PIN must contain 6–8 digits.");
       return;
     }
 
@@ -235,32 +268,6 @@ export default function AdminHomeScreen() {
         },
       ]
     );
-  }
-
-  function getTodayInIndia() {
-    const parts = new Intl.DateTimeFormat("en-CA", {
-      timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit", day: "2-digit",
-    }).formatToParts(new Date());
-    const part = (type: string) => parts.find((item) => item.type === type)?.value || "";
-    return `${part("year")}-${part("month")}-${part("day")}`;
-  }
-
-  function getMonthlySummary(employee: Employee) {
-    const today = getTodayInIndia();
-    const monthPrefix = today.slice(0, 7);
-    const currentDay = Number(today.slice(8, 10));
-    let workingDaysElapsed = 0;
-    for (let day = 1; day <= currentDay; day += 1) {
-      const date = new Date(`${monthPrefix}-${String(day).padStart(2, "0")}T12:00:00+05:30`);
-      if (date.getDay() !== 0) workingDaysElapsed += 1;
-    }
-    const presentDates = new Set(
-      attendance
-        .filter((record) => record.employee_code === employee.employee_code)
-        .map((record) => String(record.attendance_date).slice(0, 10))
-        .filter((date) => date.startsWith(monthPrefix) && date <= today)
-    );
-    return { present: presentDates.size, absent: Math.max(0, workingDaysElapsed - presentDates.size) };
   }
 
   async function deleteEmployee(employee: Employee) {
@@ -422,7 +429,7 @@ export default function AdminHomeScreen() {
               style={styles.input}
             />
 
-            <Text style={styles.label}>Login PIN (4–8 digits)</Text>
+            <Text style={styles.label}>Login PIN (6–8 digits)</Text>
             <TextInput
               value={pin}
               onChangeText={setPin}
@@ -529,7 +536,7 @@ export default function AdminHomeScreen() {
               <View style={styles.monthStatCard}><Text style={styles.monthPresent}>{monthlySummary.present}</Text><Text style={styles.statLabel}>Present this month</Text></View>
               <View style={styles.monthStatCard}><Text style={styles.monthAbsent}>{monthlySummary.absent}</Text><Text style={styles.statLabel}>Absent this month</Text></View>
             </View>
-            <Text style={styles.helpText}>Counts Monday–Saturday up to today. Sundays and future dates are excluded.</Text>
+            <Text style={styles.helpText}>Absences count Monday–Saturday from the day the account was created. Today is counted once it is over.</Text>
             {historyLoading ? <ActivityIndicator color="#176B45" style={styles.loader} /> : employeeHistory.length === 0 ? (
               <Text style={styles.emptyText}>No attendance history for this employee yet.</Text>
             ) : employeeHistory.map((record, index) => (
@@ -538,7 +545,7 @@ export default function AdminHomeScreen() {
                   <Text style={styles.employeeName}>{formatDate(record.attendance_date)}</Text>
                   <Text style={styles.employeePhone}>{formatTime(record.punch_time)}</Text>
                 </View>
-                {record.selfie_data_url ? <Image source={{ uri: record.selfie_data_url }} style={styles.attendanceSelfie} resizeMode="cover" accessibilityLabel={`Attendance selfie for ${record.full_name}`} /> : null}
+                {renderPhotoButton(record)}
                 <Text style={styles.presentBadge}>Present</Text>
               </View>
             ))}
@@ -581,20 +588,35 @@ export default function AdminHomeScreen() {
                 </Text>
               </View>
 
-              {record.selfie_data_url ? (
-                <Image
-                  source={{ uri: record.selfie_data_url }}
-                  style={styles.attendanceSelfie}
-                  resizeMode="cover"
-                  accessibilityLabel={"Attendance selfie for " + record.full_name}
-                />
-              ) : null}
+              {renderPhotoButton(record)}
 
               <Text style={styles.presentBadge}>Present</Text>
             </View>
           ))
         )}
       </ScrollView>
+
+      <Modal visible={photo !== null} transparent animationType="fade" onRequestClose={() => setPhoto(null)}>
+        <View style={styles.photoOverlay}>
+          {photo ? (
+            <View style={styles.photoCard}>
+              <Text style={styles.sectionTitle}>{photo.record.full_name}</Text>
+              <Text style={styles.employeePhone}>
+                {formatDate(photo.record.attendance_date)} · {formatTime(photo.record.punch_time)}
+              </Text>
+              <Image
+                source={{ uri: photo.uri }}
+                style={styles.photoImage}
+                resizeMode="contain"
+                accessibilityLabel={`Attendance selfie for ${photo.record.full_name}`}
+              />
+              <Pressable style={styles.photoCloseButton} onPress={() => setPhoto(null)}>
+                <Text style={styles.primaryButtonText}>Close</Text>
+              </Pressable>
+            </View>
+          ) : null}
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -729,13 +751,12 @@ const styles = StyleSheet.create({
   historyRecord: { flexDirection: "row", alignItems: "center", paddingVertical: 12, borderTopWidth: 1, borderTopColor: "#E5ECE7" },
   deleteButton: { backgroundColor: "#B42318", borderRadius: 8, paddingHorizontal: 9, paddingVertical: 7 },
   deleteButtonText: { color: "#FFFFFF", fontSize: 10, fontWeight: "800" },
-  attendanceSelfie: {
-    width: 64,
-    height: 64,
-    borderRadius: 10,
-    backgroundColor: "#E5ECE7",
-    marginLeft: 8,
-  },
+  photoButton: { borderWidth: 1, borderColor: "#D9E3DC", borderRadius: 8, paddingHorizontal: 9, paddingVertical: 7, marginHorizontal: 8 },
+  photoButtonText: { color: "#176B45", fontSize: 10, fontWeight: "800" },
+  photoOverlay: { flex: 1, backgroundColor: "rgba(0, 0, 0, 0.6)", justifyContent: "center", padding: 22 },
+  photoCard: { backgroundColor: "#FFFFFF", borderRadius: 18, padding: 18 },
+  photoImage: { width: "100%", height: 380, borderRadius: 12, marginVertical: 16, backgroundColor: "#E5ECE7" },
+  photoCloseButton: { backgroundColor: "#176B45", padding: 15, borderRadius: 12, alignItems: "center" },
   attendanceCard: {
     flexDirection: "row",
     alignItems: "center",
