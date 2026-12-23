@@ -1,5 +1,6 @@
 require("dotenv").config();
 
+const crypto = require("crypto");
 const express = require("express");
 const cors = require("cors");
 const bcrypt = require("bcryptjs");
@@ -20,8 +21,13 @@ app.use(express.json({ limit: "3mb" }));
 const adminLogins = createLoginLimiter();
 const employeeLogins = createLoginLimiter();
 
-function createToken(userId, role) {
-  return jwt.sign({ sub: String(userId), role }, process.env.JWT_SECRET, {
+// Ties an employee's login to their current PIN, so a PIN reset signs them out.
+function pinVersion(pinHash) {
+  return crypto.createHash("sha256").update(pinHash).digest("hex").slice(0, 16);
+}
+
+function createToken(userId, role, claims = {}) {
+  return jwt.sign({ ...claims, sub: String(userId), role }, process.env.JWT_SECRET, {
     expiresIn: "8h",
   });
 }
@@ -51,15 +57,20 @@ function requireRole(role) {
   };
 }
 
-// Tokens last 8 hours, so check that the account has not been deactivated since.
+// Tokens last 8 hours, so check that the account has not been deactivated
+// and its PIN has not been reset since.
 async function requireActiveEmployee(req, res, next) {
   try {
     const result = await pool.query(
-      "SELECT 1 FROM employees WHERE id = $1 AND is_active = TRUE",
+      "SELECT pin_hash FROM employees WHERE id = $1 AND is_active = TRUE",
       [req.auth.sub]
     );
     if (result.rowCount === 0) {
       return res.status(403).json({ error: "Employee account is inactive or unavailable" });
+    }
+    const pinHash = result.rows[0].pin_hash;
+    if (!pinHash || req.auth.pinVersion !== pinVersion(pinHash)) {
+      return res.status(401).json({ error: "Please sign in again" });
     }
   } catch (error) {
     console.error("Employee status check error:", error.message);
@@ -162,7 +173,9 @@ app.post("/auth/employee/login", async (req, res) => {
     employeeLogins.succeed(employeeCode);
     res.json({
       message: "Employee login successful",
-      token: createToken(employee.id, "employee"),
+      token: createToken(employee.id, "employee", {
+        pinVersion: pinVersion(employee.pin_hash),
+      }),
       user: {
         id: employee.id,
         employeeCode: employee.employee_code,
@@ -393,6 +406,45 @@ app.patch(
     }
   }
 );
+
+// Admin sets a new PIN for any employee. Attendance history is kept.
+app.patch(
+  "/admin/employees/:id/pin",
+  authenticate,
+  requireRole("admin"),
+  async (req, res) => {
+    try {
+      const employeeId = Number(req.params.id);
+      const { pin } = req.body || {};
+
+      if (!Number.isSafeInteger(employeeId) || employeeId <= 0) {
+        return res.status(400).json({ error: "Invalid employee ID" });
+      }
+      if (typeof pin !== "string" || !/^\d{6,8}$/.test(pin)) {
+        return res.status(400).json({ error: "PIN must contain 6–8 digits" });
+      }
+
+      const result = await pool.query(
+        `UPDATE employees
+         SET pin_hash = $2
+         WHERE id = $1
+         RETURNING id, employee_code, full_name`,
+        [employeeId, await bcrypt.hash(pin, 12)]
+      );
+      if (result.rowCount === 0) {
+        return res.status(404).json({ error: "Employee not found" });
+      }
+
+      // Let the employee in straight away if wrong PINs had locked them out.
+      employeeLogins.succeed(result.rows[0].employee_code);
+      res.json({ message: "PIN reset successfully", employee: result.rows[0] });
+    } catch (error) {
+      console.error("PIN reset error:", error.message);
+      res.status(500).json({ error: "Unable to reset PIN" });
+    }
+  }
+);
+
 // Admin views all employee accounts.
 app.get(
   "/admin/employees",

@@ -138,6 +138,32 @@ test("deactivated employees lose access immediately", async () => {
   );
 });
 
+test("admin resets a PIN: old PIN, old login and lock all end", async () => {
+  const id = await addEmployee("RESET");
+  const otherId = await addEmployee("OTHER");
+  const { token } = (await login("RESET")).data;
+  const reset = (employeeId, pin, authToken) =>
+    call("PATCH", `/admin/employees/${employeeId}/pin`, { token: authToken, body: { pin } });
+
+  assert.equal((await reset(id, "654321")).status, 401);
+  assert.equal((await reset(id, "654321", token)).status, 403);
+  assert.equal((await reset(otherId, "654321", token)).status, 403);
+  assert.equal((await reset(id, "1234", adminToken)).status, 400);
+  assert.equal((await reset(999999, "654321", adminToken)).status, 404);
+  assert.equal((await call("GET", "/attendance/mine", { token })).status, 200);
+
+  for (let i = 0; i < 5; i += 1) await login("RESET", "000000");
+  assert.equal((await login("RESET")).status, 429);
+
+  assert.equal((await reset(id, "654321", adminToken)).status, 200);
+  assert.equal((await call("GET", "/attendance/mine", { token })).status, 401);
+  assert.equal((await login("RESET")).status, 401);
+  const fresh = await login("RESET", "654321");
+  assert.equal(fresh.status, 200);
+  assert.equal((await call("GET", "/attendance/mine", { token: fresh.data.token })).status, 200);
+  assert.equal((await login("OTHER")).status, 200);
+});
+
 // Expected values are worked out in JS, independently of the SQL being tested.
 test("monthly absences skip Sundays, days before joining, and today", async () => {
   const today = new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);

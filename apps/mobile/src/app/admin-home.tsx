@@ -4,6 +4,7 @@ import {
   View,
   Text,
   Image,
+  KeyboardAvoidingView,
   Modal,
   TextInput,
   Pressable,
@@ -56,6 +57,9 @@ export default function AdminHomeScreen() {
   const [phone, setPhone] = useState("");
   const [pin, setPin] = useState("");
   const [error, setError] = useState("");
+  const [pinEmployee, setPinEmployee] = useState<Employee | null>(null);
+  const [newPin, setNewPin] = useState("");
+  const [resettingPin, setResettingPin] = useState(false);
   const [loadingPhotoId, setLoadingPhotoId] = useState<Attendance["id"] | null>(null);
   const [photo, setPhoto] = useState<{ uri: string; record: Attendance } | null>(null);
 
@@ -229,6 +233,35 @@ export default function AdminHomeScreen() {
       );
     } finally {
       setAdding(false);
+    }
+  }
+
+  function closePinReset() {
+    if (resettingPin) return;
+    setPinEmployee(null);
+    setNewPin("");
+  }
+
+  async function resetPin() {
+    if (!pinEmployee || resettingPin) return;
+    if (!/^\d{6,8}$/.test(newPin)) {
+      Alert.alert("Invalid PIN", "PIN must contain 6–8 digits.");
+      return;
+    }
+
+    setResettingPin(true);
+    try {
+      await request(`/admin/employees/${pinEmployee.id}/pin`, {
+        method: "PATCH",
+        body: JSON.stringify({ pin: newPin }),
+      });
+      setPinEmployee(null);
+      setNewPin("");
+      Alert.alert("PIN reset", `Give ${pinEmployee.full_name} their new PIN privately. Their old PIN no longer works.`);
+    } catch (e) {
+      Alert.alert("PIN not reset", e instanceof Error ? e.message : "Please try again.");
+    } finally {
+      setResettingPin(false);
     }
   }
 
@@ -501,6 +534,13 @@ export default function AdminHomeScreen() {
                 </Text>
 
                 <Pressable
+                  style={styles.resetPinButton}
+                  onPress={() => setPinEmployee(employee)}
+                >
+                  <Text style={styles.resetPinButtonText}>Reset PIN</Text>
+                </Pressable>
+
+                <Pressable
                   style={styles.deleteButton}
                   disabled={deletingEmployeeId === employee.id}
                   onPress={() => deleteEmployee(employee)}
@@ -597,9 +637,9 @@ export default function AdminHomeScreen() {
       </ScrollView>
 
       <Modal visible={photo !== null} transparent animationType="fade" onRequestClose={() => setPhoto(null)}>
-        <View style={styles.photoOverlay}>
+        <View style={styles.modalOverlay}>
           {photo ? (
-            <View style={styles.photoCard}>
+            <View style={styles.modalCard}>
               <Text style={styles.sectionTitle}>{photo.record.full_name}</Text>
               <Text style={styles.employeePhone}>
                 {formatDate(photo.record.attendance_date)} · {formatTime(photo.record.punch_time)}
@@ -610,12 +650,44 @@ export default function AdminHomeScreen() {
                 resizeMode="contain"
                 accessibilityLabel={`Attendance selfie for ${photo.record.full_name}`}
               />
-              <Pressable style={styles.photoCloseButton} onPress={() => setPhoto(null)}>
+              <Pressable style={styles.modalButton} onPress={() => setPhoto(null)}>
                 <Text style={styles.primaryButtonText}>Close</Text>
               </Pressable>
             </View>
           ) : null}
         </View>
+      </Modal>
+
+      <Modal visible={pinEmployee !== null} transparent animationType="fade" onRequestClose={closePinReset}>
+        <KeyboardAvoidingView behavior="padding" style={styles.modalOverlay}>
+          <View style={styles.modalCard}>
+            <Text style={styles.sectionTitle}>Reset PIN</Text>
+            <Text style={styles.helpText}>
+              Set a new PIN for {pinEmployee?.full_name} ({pinEmployee?.employee_code}). They will be signed out and need the new PIN to log in.
+            </Text>
+            <Text style={styles.label}>New PIN (6–8 digits)</Text>
+            <TextInput
+              value={newPin}
+              onChangeText={setNewPin}
+              placeholder="Enter a new PIN"
+              keyboardType="number-pad"
+              maxLength={8}
+              autoFocus
+              editable={!resettingPin}
+              style={styles.input}
+            />
+            <Pressable
+              style={[styles.modalButton, resettingPin && styles.disabledButton]}
+              onPress={resetPin}
+              disabled={resettingPin}
+            >
+              {resettingPin ? <ActivityIndicator color="#FFFFFF" /> : <Text style={styles.primaryButtonText}>Save new PIN</Text>}
+            </Pressable>
+            <Pressable style={styles.cancelButton} onPress={closePinReset} disabled={resettingPin}>
+              <Text style={styles.cancelText}>Cancel</Text>
+            </Pressable>
+          </View>
+        </KeyboardAvoidingView>
       </Modal>
     </View>
   );
@@ -751,12 +823,16 @@ const styles = StyleSheet.create({
   historyRecord: { flexDirection: "row", alignItems: "center", paddingVertical: 12, borderTopWidth: 1, borderTopColor: "#E5ECE7" },
   deleteButton: { backgroundColor: "#B42318", borderRadius: 8, paddingHorizontal: 9, paddingVertical: 7 },
   deleteButtonText: { color: "#FFFFFF", fontSize: 10, fontWeight: "800" },
+  resetPinButton: { backgroundColor: "#E5F3E9", borderRadius: 8, paddingHorizontal: 9, paddingVertical: 7 },
+  resetPinButtonText: { color: "#176B45", fontSize: 10, fontWeight: "800" },
+  cancelButton: { alignItems: "center", padding: 12, marginTop: 6 },
+  cancelText: { color: "#64756B", fontWeight: "700" },
   photoButton: { borderWidth: 1, borderColor: "#D9E3DC", borderRadius: 8, paddingHorizontal: 9, paddingVertical: 7, marginHorizontal: 8 },
   photoButtonText: { color: "#176B45", fontSize: 10, fontWeight: "800" },
-  photoOverlay: { flex: 1, backgroundColor: "rgba(0, 0, 0, 0.6)", justifyContent: "center", padding: 22 },
-  photoCard: { backgroundColor: "#FFFFFF", borderRadius: 18, padding: 18 },
+  modalOverlay: { flex: 1, backgroundColor: "rgba(0, 0, 0, 0.6)", justifyContent: "center", padding: 22 },
+  modalCard: { backgroundColor: "#FFFFFF", borderRadius: 18, padding: 18 },
   photoImage: { width: "100%", height: 380, borderRadius: 12, marginVertical: 16, backgroundColor: "#E5ECE7" },
-  photoCloseButton: { backgroundColor: "#176B45", padding: 15, borderRadius: 12, alignItems: "center" },
+  modalButton: { backgroundColor: "#176B45", padding: 15, borderRadius: 12, alignItems: "center" },
   attendanceCard: {
     flexDirection: "row",
     alignItems: "center",

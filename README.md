@@ -56,3 +56,4 @@ When a release changes both, deploy the API before sharing the new APK.
   from the day the employee's account was created. Today counts once it is over.
 - Five login attempts without success lock that account for 15 minutes. Repeated
   locks get longer, up to 4 hours. Restarting the API clears them.
+- Admins can reset any employee's PIN. This signs the employee out and clears a lock.
