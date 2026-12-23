@@ -26,6 +26,7 @@ type Employee = {
   full_name: string;
   phone: string;
   is_active: boolean;
+  today_status?: "present" | "pending" | "absent" | "closed";
 };
 
 type Attendance = {
@@ -35,6 +36,13 @@ type Attendance = {
   attendance_date: string;
   punch_time: string;
   has_selfie?: boolean;
+};
+
+const TODAY_LABELS = {
+  present: "Today: Present",
+  pending: "Today: Not marked yet",
+  absent: "Today: Absent",
+  closed: "Today: Not counted",
 };
 
 export default function AdminHomeScreen() {
@@ -521,6 +529,17 @@ export default function AdminHomeScreen() {
                   {employee.employee_code}
                 </Text>
                 <Text style={styles.employeePhone}>{employee.phone}</Text>
+                {employee.is_active && employee.today_status ? (
+                  <Text
+                    style={[
+                      styles.todayStatus,
+                      employee.today_status === "present" && styles.todayPresent,
+                      employee.today_status === "absent" && styles.todayAbsent,
+                    ]}
+                  >
+                    {TODAY_LABELS[employee.today_status]}
+                  </Text>
+                ) : null}
               </View>
 
               <View style={styles.employeeActions}>
@@ -576,7 +595,7 @@ export default function AdminHomeScreen() {
               <View style={styles.monthStatCard}><Text style={styles.monthPresent}>{monthlySummary.present}</Text><Text style={styles.statLabel}>Present this month</Text></View>
               <View style={styles.monthStatCard}><Text style={styles.monthAbsent}>{monthlySummary.absent}</Text><Text style={styles.statLabel}>Absent this month</Text></View>
             </View>
-            <Text style={styles.helpText}>Absences count Monday–Saturday from the day the account was created. Today is counted once it is over.</Text>
+            <Text style={styles.helpText}>Absences count Monday–Saturday from the day the account was created. Today is counted after attendance closes at 10:00 AM.</Text>
             {historyLoading ? <ActivityIndicator color="#176B45" style={styles.loader} /> : employeeHistory.length === 0 ? (
               <Text style={styles.emptyText}>No attendance history for this employee yet.</Text>
             ) : employeeHistory.map((record, index) => (
@@ -866,6 +885,9 @@ const styles = StyleSheet.create({
     marginLeft: 8,
     gap: 8,
   },
+  todayStatus: { color: "#64756B", fontSize: 12, fontWeight: "700", marginTop: 6 },
+  todayPresent: { color: "#176B45" },
+  todayAbsent: { color: "#B42318" },
   activeBadge: {
     color: "#176B45",
     backgroundColor: "#E5F3E9",

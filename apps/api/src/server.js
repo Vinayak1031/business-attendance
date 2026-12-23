@@ -7,6 +7,13 @@ const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const pool = require("./db/pool");
 const { createLoginLimiter, sendLocked } = require("./login-limiter");
+const {
+  CUTOFF_LABEL,
+  clock,
+  isClosed,
+  firstDaySql,
+  todayStatusSql,
+} = require("./attendance-rules");
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -192,13 +199,19 @@ app.post("/auth/employee/login", async (req, res) => {
 // Employee marks attendance with a newly captured camera selfie.
 app.post("/attendance/mark", authenticate, requireRole("employee"), requireActiveEmployee, async (req, res) => {
   try {
+    const now = clock.now();
+    if (isClosed(now)) {
+      return res.status(409).json({
+        error: `Attendance closed at ${CUTOFF_LABEL} and can no longer be marked today.`,
+      });
+    }
     const selfie = req.body && req.body.selfie;
     if (typeof selfie !== "string" || !selfie.startsWith("data:image/jpeg;base64,") || selfie.length > 2500000) {
       return res.status(400).json({ error: "Capture a new photo with your camera before marking attendance." });
     }
     const result = await pool.query(
-      "INSERT INTO attendance (employee_id, attendance_date, punch_time, selfie_data_url) VALUES ($1, (NOW() AT TIME ZONE 'Asia/Kolkata')::date, NOW(), $2) ON CONFLICT (employee_id, attendance_date) DO NOTHING RETURNING id, attendance_date, punch_time",
-      [req.auth.sub, selfie]
+      "INSERT INTO attendance (employee_id, attendance_date, punch_time, selfie_data_url) VALUES ($1, ($3::timestamptz AT TIME ZONE 'Asia/Kolkata')::date, $3, $2) ON CONFLICT (employee_id, attendance_date) DO NOTHING RETURNING id, attendance_date, punch_time",
+      [req.auth.sub, selfie, now]
     );
     if (result.rowCount === 0) return res.status(409).json({ error: "Attendance has already been marked for today" });
     res.status(201).json({ message: "Attendance marked successfully", attendance: result.rows[0] });
@@ -253,7 +266,16 @@ app.get(
         [req.auth.sub]
       );
 
-      res.json({ attendance: result.rows });
+      const status = await pool.query(
+        `SELECT ${todayStatusSql("$2")} AS today_status FROM employees e WHERE e.id = $1`,
+        [req.auth.sub, clock.now()]
+      );
+
+      res.json({
+        attendance: result.rows,
+        todayStatus: status.rows[0]?.today_status,
+        cutoff: CUTOFF_LABEL,
+      });
     } catch (error) {
       console.error("Personal attendance error:", error.message);
       res.status(500).json({ error: "Unable to load attendance" });
@@ -453,9 +475,11 @@ app.get(
   async (req, res) => {
     try {
       const result = await pool.query(
-        `SELECT id, employee_code, full_name, phone, is_active, created_at
-         FROM employees
-         ORDER BY full_name ASC`
+        `SELECT e.id, e.employee_code, e.full_name, e.phone, e.is_active, e.created_at,
+                ${todayStatusSql("$1")} AS today_status
+         FROM employees e
+         ORDER BY e.full_name ASC`,
+        [clock.now()]
       );
 
       res.json({ employees: result.rows });
@@ -484,6 +508,7 @@ app.get(
       if (employeeResult.rowCount === 0) {
         return res.status(404).json({ error: "Employee not found" });
       }
+      const now = clock.now();
       const [historyResult, summaryResult] = await Promise.all([
         pool.query(
           `SELECT a.id, e.employee_code, e.full_name, a.attendance_date, a.punch_time,
@@ -496,12 +521,12 @@ app.get(
         ),
         pool.query(
           // Absences are Monday–Saturday dates with no attendance, counted from the
-          // day the account was created. Today only counts once it is over.
+          // first day the employee could attend. Today counts once attendance closes.
           `WITH bounds AS (
              SELECT
-               (NOW() AT TIME ZONE 'Asia/Kolkata')::date AS today,
-               date_trunc('month', NOW() AT TIME ZONE 'Asia/Kolkata')::date AS month_start,
-               (created_at AT TIME ZONE 'Asia/Kolkata')::date AS joined
+               ($2::timestamptz AT TIME ZONE 'Asia/Kolkata')::date AS today,
+               date_trunc('month', $2::timestamptz AT TIME ZONE 'Asia/Kolkata')::date AS month_start,
+               ${firstDaySql("created_at")} AS first_day
              FROM employees
              WHERE id = $1
            )
@@ -511,14 +536,14 @@ app.get(
               WHERE a.employee_id = $1
                 AND a.attendance_date BETWEEN b.month_start AND b.today) AS present,
              (SELECT COUNT(*)::int
-              FROM generate_series(GREATEST(b.month_start, b.joined), b.today - 1, interval '1 day') AS day
+              FROM generate_series(GREATEST(b.month_start, b.first_day), b.today - $3::int, interval '1 day') AS day
               WHERE EXTRACT(DOW FROM day) <> 0
                 AND NOT EXISTS (
                   SELECT 1 FROM attendance a
                   WHERE a.employee_id = $1 AND a.attendance_date = day::date
                 )) AS absent
            FROM bounds b`,
-          [employeeId]
+          [employeeId, now, isClosed(now) ? 0 : 1]
         ),
       ]);
       return res.json({

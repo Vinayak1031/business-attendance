@@ -17,9 +17,16 @@ const setupPool = new Pool({ connectionString: testUrl });
 const pool = require("../src/db/pool");
 const migrate = require("../src/db/migrate");
 const app = require("../src/server");
+const { clock } = require("../src/attendance-rules");
 
 const SELFIE = "data:image/jpeg;base64,AAAA";
 let server;
+
+// Tests start on a Wednesday at 9 AM in India.
+const setTime = (value) => {
+  clock.now = () => new Date(`${value}+05:30`);
+};
+setTime("2026-12-23T09:00:00");
 let adminToken;
 
 async function call(method, path, { token, body } = {}) {
@@ -164,46 +171,84 @@ test("admin resets a PIN: old PIN, old login and lock all end", async () => {
   assert.equal((await login("OTHER")).status, 200);
 });
 
-// Expected values are worked out in JS, independently of the SQL being tested.
-test("monthly absences skip Sundays, days before joining, and today", async () => {
-  const today = new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
-  const day = Number(today.slice(8));
-  const dates = Array.from(
-    { length: day },
-    (_, i) => `${today.slice(0, 8)}${String(i + 1).padStart(2, "0")}`
-  );
-  const isSunday = (date) => new Date(`${date}T00:00:00Z`).getUTCDay() === 0;
-  const workdaysBeforeToday = (from) =>
-    dates.filter((date) => date >= from && date < today && !isSunday(date)).length;
+async function addEmployeeSince(code, createdAt) {
+  const id = await addEmployee(code);
+  await pool.query("UPDATE employees SET created_at = $2::timestamptz WHERE id = $1", [
+    id,
+    `${createdAt}+05:30`,
+  ]);
+  return id;
+}
 
-  const check = async (code, joined, attended) => {
-    const id = await addEmployee(code);
-    await pool.query("UPDATE employees SET created_at = $2::timestamptz WHERE id = $1", [
-      id,
-      `${joined}T10:00:00+05:30`,
-    ]);
-    for (const date of attended) {
-      await pool.query(
-        "INSERT INTO attendance (employee_id, attendance_date, selfie_data_url) VALUES ($1, $2, $3)",
-        [id, date, SELFIE]
-      );
-    }
-    const { data } = await call("GET", `/admin/employees/${id}/attendance`, { token: adminToken });
-    return data.summary;
+// December 2026: the 6th, 13th and 20th are Sundays, and today is Wednesday the 23rd.
+test("monthly absences skip Sundays and days before joining, and add today at 10 AM", async () => {
+  const summary = async (id) =>
+    (await call("GET", `/admin/employees/${id}/attendance`, { token: adminToken })).data.summary;
+  const attend = (id, dates) =>
+    pool.query(
+      `INSERT INTO attendance (employee_id, attendance_date, selfie_data_url)
+       SELECT $1, d::date, $3 FROM unnest($2::text[]) AS d`,
+      [id, dates, SELFIE]
+    );
+
+  const sundays = await addEmployeeSince("SUMSUN", "2020-01-01T09:00:00");
+  await attend(sundays, ["2026-12-06", "2026-12-13", "2026-12-20", "2026-11-30"]);
+  const joinedEarly = await addEmployeeSince("SUMEARLY", "2026-12-21T09:59:00");
+  const joinedLate = await addEmployeeSince("SUMLATE", "2026-12-21T10:00:00");
+  const presentToday = await addEmployeeSince("SUMTODAY", "2026-12-22T09:00:00");
+  await attend(presentToday, ["2026-12-22", "2026-12-23"]);
+
+  setTime("2026-12-23T09:59:59");
+  assert.deepEqual(await summary(sundays), { present: 3, absent: 19 });
+  assert.deepEqual(await summary(joinedEarly), { present: 0, absent: 2 });
+  assert.deepEqual(await summary(joinedLate), { present: 0, absent: 1 });
+  assert.deepEqual(await summary(presentToday), { present: 2, absent: 0 });
+
+  setTime("2026-12-23T10:00:00");
+  assert.deepEqual(await summary(sundays), { present: 3, absent: 20 });
+  assert.deepEqual(await summary(joinedEarly), { present: 0, absent: 3 });
+  assert.deepEqual(await summary(joinedLate), { present: 0, absent: 2 });
+  assert.deepEqual(await summary(presentToday), { present: 2, absent: 0 });
+  setTime("2026-12-23T09:00:00");
+});
+
+test("attendance closes at 10 AM and anyone unmarked becomes absent", async () => {
+  await addEmployeeSince("ONTIME", "2026-12-01T09:00:00");
+  await addEmployeeSince("TOOLATE", "2026-12-01T09:00:00");
+  await addEmployeeSince("NEWTODAY", "2026-12-23T11:00:00");
+  const tokens = {};
+  for (const code of ["ONTIME", "TOOLATE", "NEWTODAY"]) {
+    tokens[code] = (await login(code)).data.token;
+  }
+  const mark = (code) =>
+    call("POST", "/attendance/mark", { token: tokens[code], body: { selfie: SELFIE } });
+  // The employee and admin views must agree.
+  const status = async (code) => {
+    const mine = (await call("GET", "/attendance/mine", { token: tokens[code] })).data.todayStatus;
+    const { employees } = (await call("GET", "/admin/employees", { token: adminToken })).data;
+    assert.equal(employees.find((e) => e.employee_code === code).today_status, mine);
+    return mine;
   };
 
-  const sundays = dates.filter(isSunday);
-  assert.deepEqual(await check("SUMSUN", "2020-01-01", sundays), {
-    present: sundays.length,
-    absent: workdaysBeforeToday(dates[0]),
-  });
+  setTime("2026-12-23T09:59:59");
+  assert.equal(await status("ONTIME"), "pending");
+  assert.equal((await mark("ONTIME")).status, 201);
 
-  const joined = dates[Math.floor(day / 2)];
-  assert.deepEqual(await check("SUMJOIN", joined, []), {
-    present: 0,
-    absent: workdaysBeforeToday(joined),
-  });
+  setTime("2026-12-23T10:00:00");
+  const late = await mark("TOOLATE");
+  assert.equal(late.status, 409);
+  assert.match(late.data.error, /10:00 AM/);
+  assert.equal(await status("ONTIME"), "present");
+  assert.equal(await status("TOOLATE"), "absent");
+  assert.equal(await status("NEWTODAY"), "closed");
 
-  assert.deepEqual(await check("SUMTODAY", today, []), { present: 0, absent: 0 });
-  assert.deepEqual(await check("SUMALL", "2020-01-01", dates), { present: day, absent: 0 });
+  setTime("2026-12-23T23:59:59");
+  assert.equal((await mark("TOOLATE")).status, 409);
+  setTime("2026-12-24T00:00:00");
+  assert.equal(await status("TOOLATE"), "pending");
+  assert.equal((await mark("TOOLATE")).status, 201);
+
+  setTime("2026-12-27T11:00:00"); // Sunday
+  assert.equal(await status("TOOLATE"), "closed");
+  setTime("2026-12-23T09:00:00");
 });
