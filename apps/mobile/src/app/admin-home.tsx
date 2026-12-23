@@ -621,7 +621,7 @@ export default function AdminHomeScreen() {
               <View style={styles.monthStatCard}><Text style={styles.monthPresent}>{monthlySummary.present}</Text><Text style={styles.statLabel}>Present this month</Text></View>
               <View style={styles.monthStatCard}><Text style={styles.monthAbsent}>{monthlySummary.absent}</Text><Text style={styles.statLabel}>Absent this month</Text></View>
             </View>
-            <Text style={styles.helpText}>Absences count Monday–Saturday from the day the account was created. Today is counted after attendance closes at 10:00 AM.</Text>
+            <Text style={styles.helpText}>Absences count Monday–Saturday from the day the account was created. Today is counted once attendance closes for the day.</Text>
             {historyLoading ? <ActivityIndicator color="#176B45" style={styles.loader} /> : employeeHistory.length === 0 ? (
               <Text style={styles.emptyText}>No attendance history for this employee yet.</Text>
             ) : employeeHistory.map((record, index) => (
