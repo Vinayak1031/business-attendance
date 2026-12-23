@@ -47,7 +47,17 @@ The API address is the `API_URL` constant in the login and home screens under
 
 To build an Android APK: `npx eas-cli@latest build --platform android --profile preview`
 
-When a release changes both, deploy the API before sharing the new APK.
+### Releasing an update
+
+Apps from version 1.1.0 onwards offer the newest APK when they are opened. The order
+matters, so that nobody is sent to a download that is not there yet:
+
+1. Raise `version` in `apps/mobile/app.json` (for example 1.1.0 to 1.2.0), and merge.
+   If the API changed too, let it deploy.
+2. Build the APK and rename it to `rr-infra-attendance.apk`.
+3. On GitHub, create a new release and attach that file.
+4. Set the same version in `apps/api/src/app-release.json` and merge. Once the API
+   deploys, older apps show the update message.
 
 ## How it counts
 

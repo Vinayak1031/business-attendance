@@ -103,6 +103,13 @@ test("employee marks attendance once, and photos load separately", async () => {
   assert.equal((await call("GET", "/admin/attendance/999999/selfie", { token: adminToken })).status, 404);
 });
 
+test("the app can find the latest version without signing in", async () => {
+  const { status, data } = await call("GET", "/app/latest");
+  assert.equal(status, 200);
+  assert.match(data.version, /^\d+\.\d+\.\d+$/);
+  assert.match(data.downloadUrl, /^https:\/\/.+\.apk$/);
+});
+
 test("new PINs need 6 digits, but older 4 digit PINs still work", async () => {
   const short = await call("POST", "/admin/employees", {
     token: adminToken,
