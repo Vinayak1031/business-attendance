@@ -14,6 +14,7 @@ const {
   firstDaySql,
   todayStatusSql,
 } = require("./attendance-rules");
+const appRelease = require("./app-release.json");
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -97,6 +98,11 @@ app.get("/health", async (req, res) => {
   } catch {
     res.status(503).json({ status: "ERROR", database: "unavailable" });
   }
+});
+
+// The app checks this and offers the download when it is out of date.
+app.get("/app/latest", (req, res) => {
+  res.json(appRelease);
 });
 
 // Admin login

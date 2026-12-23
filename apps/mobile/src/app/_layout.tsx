@@ -4,6 +4,7 @@ import { useEffect } from "react";
 import * as SplashScreen from "expo-splash-screen";
 
 import { AnimatedSplashOverlay } from "@/components/animated-icon";
+import { UpdatePrompt } from "@/components/update-prompt";
 
 SplashScreen.preventAutoHideAsync();
 
@@ -16,6 +17,7 @@ export default function RootLayout() {
     <>
       <StatusBar style="dark" />
       <AnimatedSplashOverlay />
+      <UpdatePrompt />
       <Stack
         screenOptions={{
           headerShown: false,
