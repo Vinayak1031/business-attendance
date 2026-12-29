@@ -2,6 +2,7 @@
 const { test, before, after } = require("node:test");
 const assert = require("node:assert/strict");
 const bcrypt = require("bcryptjs");
+const jwt = require("jsonwebtoken");
 const { Pool } = require("pg");
 
 const testUrl = process.env.TEST_DATABASE_URL;
@@ -101,6 +102,55 @@ test("employee marks attendance once, and photos load separately", async () => {
     assert.equal((await call("GET", photo)).status, 401);
   }
   assert.equal((await call("GET", "/admin/attendance/999999/selfie", { token: adminToken })).status, 404);
+});
+
+const daysLeft = (token) => (jwt.decode(token).exp * 1000 - Date.now()) / 86400000;
+
+test("logins last a year for employees and admins", async () => {
+  await addEmployee("STAY");
+  const { token } = (await login("STAY")).data;
+  assert.ok(daysLeft(token) > 364);
+  assert.ok(daysLeft(adminToken) > 364);
+});
+
+test("changing the admin password or deactivating the admin ends old logins", async () => {
+  await pool.query("INSERT INTO admins (username, password_hash) VALUES ('second', $1)", [
+    await bcrypt.hash("password1", 4),
+  ]);
+  const signIn = (password) =>
+    call("POST", "/auth/admin/login", { body: { username: "second", password } });
+  const old = (await signIn("password1")).data.token;
+  const paths = [
+    ["GET", "/admin/employees"],
+    ["GET", "/admin/attendance"],
+    ["GET", "/admin/attendance/1/selfie"],
+    ["GET", "/admin/employees/1/attendance"],
+    ["GET", "/admin/face-enrollments"],
+    ["POST", "/admin/employees"],
+    ["PATCH", "/admin/employees/999999/pin"],
+    ["PATCH", "/admin/employees/999999/deactivate"],
+    ["PATCH", "/admin/face-enrollments/999999"],
+    ["DELETE", "/admin/employees/999999"],
+  ];
+  const statuses = (token) =>
+    Promise.all(paths.map(async ([method, path]) => (await call(method, path, { token })).status));
+
+  assert.ok((await statuses(old)).every((status) => status !== 401 && status !== 403));
+  await pool.query("UPDATE admins SET password_hash = $1 WHERE username = 'second'", [
+    await bcrypt.hash("password2", 4),
+  ]);
+  assert.ok((await statuses(old)).every((status) => status === 401));
+
+  const fresh = (await signIn("password2")).data.token;
+  assert.equal((await call("GET", "/admin/employees", { token: fresh })).status, 200);
+  await pool.query("UPDATE admins SET is_active = FALSE WHERE username = 'second'");
+  assert.ok((await statuses(fresh)).every((status) => status === 403));
+  assert.equal((await call("GET", "/admin/employees", { token: adminToken })).status, 200);
+
+  // Admin logins made before this check existed have no password version.
+  const id = jwt.decode(adminToken).sub;
+  const legacy = jwt.sign({ sub: id, role: "admin" }, process.env.JWT_SECRET, { expiresIn: "8h" });
+  assert.equal((await call("GET", "/admin/employees", { token: legacy })).status, 401);
 });
 
 test("the app can find the latest version without signing in", async () => {

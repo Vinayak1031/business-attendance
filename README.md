@@ -49,6 +49,27 @@ To build an Android APK: `npx eas-cli@latest build --platform android --profile 
 
 ### Releasing an update
 
+Most changes to the app are only code or images, and reach phones without a new APK:
+
+1. Merge the change. If the API changed too, let it deploy first.
+2. Publish it from the latest `main`:
+
+   ```bash
+   cd apps/mobile
+   npm install
+   npx eas-cli@latest update --channel preview --environment preview --message "What changed"
+   ```
+
+Phones download it in the background when the app opens and use it the next time the
+app starts. Do not raise `version` in `app.json` for these: phones only take updates
+published for the version they have installed.
+
+A new APK is needed when a change adds or upgrades a package with native code,
+upgrades Expo, or edits `app.json` or the app icon. This also applies to any phone
+on a version before 1.2.0.
+
+### Releasing a new APK
+
 Apps from version 1.1.0 onwards offer the newest APK when they are opened. The order
 matters, so that nobody is sent to a download that is not there yet:
 
@@ -70,3 +91,6 @@ matters, so that nobody is sent to a download that is not there yet:
 - Five login attempts without success lock that account for 15 minutes. Repeated
   locks get longer, up to 4 hours. Restarting the API clears them.
 - Admins can reset any employee's PIN. This signs the employee out and clears a lock.
+- Phones stay signed in for a year, or until the user signs out, the account is
+  deactivated, or the PIN or password changes. If an admin's phone is lost, run
+  `npm run create-admin` with the same username and a new password to sign it out.
