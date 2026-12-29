@@ -14,7 +14,8 @@ import {
   ActivityIndicator,
 } from "react-native";
 import { useRouter } from "expo-router";
-import * as SecureStore from "expo-secure-store";
+
+import { saveSession } from "@/session";
 
 const API_URL = "https://rrinfra-attendance-api.onrender.com";
 
@@ -23,6 +24,12 @@ export default function EmployeeLoginScreen() {
   const [employeeCode, setEmployeeCode] = useState("");
   const [pin, setPin] = useState("");
   const [loading, setLoading] = useState(false);
+
+  // There is no earlier screen when a home screen sent the user here.
+  function goBack() {
+    if (router.canGoBack()) router.back();
+    else router.replace("/");
+  }
 
   async function handleLogin() {
     if (!employeeCode.trim() || !pin) {
@@ -55,17 +62,14 @@ export default function EmployeeLoginScreen() {
         throw new Error("The server did not return an authentication token.");
       }
 
-	await SecureStore.setItemAsync("rrinfra_employee_token", data.token);
+      await saveSession("employee", data.token, {
+        fullName: data.user?.fullName || "",
+        employeeCode: data.user?.employeeCode || "",
+      });
 
-await SecureStore.setItemAsync(
-  "rrinfra_employee_user",
-  JSON.stringify({
-    fullName: data.user?.fullName || "",
-    employeeCode: data.user?.employeeCode || "",
-  })
-);
-
-router.replace("/employee-home" as any);
+      // Leave the login screens behind, so the phone's Back button does not return to them.
+      if (router.canDismiss()) router.dismissAll();
+      router.replace("/employee-home" as any);
     } catch (error) {
       const message =
         error instanceof Error
@@ -85,7 +89,7 @@ router.replace("/employee-home" as any);
     >
       <StatusBar barStyle="dark-content" />
       <ScrollView contentContainerStyle={styles.content}>
-        <Pressable onPress={() => router.back()} style={styles.backButton}>
+        <Pressable onPress={goBack} style={styles.backButton}>
           <Text style={styles.backText}>← Back</Text>
         </Pressable>
 

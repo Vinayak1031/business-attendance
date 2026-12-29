@@ -70,3 +70,6 @@ matters, so that nobody is sent to a download that is not there yet:
 - Five login attempts without success lock that account for 15 minutes. Repeated
   locks get longer, up to 4 hours. Restarting the API clears them.
 - Admins can reset any employee's PIN. This signs the employee out and clears a lock.
+- Phones stay signed in for a year, or until the user signs out, the account is
+  deactivated, or the PIN or password changes. If an admin's phone is lost, run
+  `npm run create-admin` with the same username and a new password to sign it out.

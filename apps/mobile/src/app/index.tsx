@@ -1,16 +1,43 @@
 
-import React from "react";
+import React, { useCallback, useState } from "react";
 import {
   View,
   Text,
   StyleSheet,
   Pressable,
   StatusBar,
+  ActivityIndicator,
 } from "react-native";
-import { useRouter } from "expo-router";
+import { useFocusEffect, useRouter } from "expo-router";
+
+import { getSavedRole } from "@/session";
 
 export default function HomeScreen() {
   const router = useRouter();
+  const [checking, setChecking] = useState(true);
+
+  // Someone who is already signed in goes straight to their home screen.
+  useFocusEffect(
+    useCallback(() => {
+      let active = true;
+      getSavedRole().then((role) => {
+        if (!active) return;
+        if (role) router.replace(`/${role}-home` as any);
+        else setChecking(false);
+      });
+      return () => {
+        active = false;
+      };
+    }, [router])
+  );
+
+  if (checking) {
+    return (
+      <View style={styles.container}>
+        <ActivityIndicator size="large" color="#176B45" />
+      </View>
+    );
+  }
 
   return (
     <View style={styles.container}>

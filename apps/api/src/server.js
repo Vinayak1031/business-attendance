@@ -29,14 +29,18 @@ app.use(express.json({ limit: "3mb" }));
 const adminLogins = createLoginLimiter();
 const employeeLogins = createLoginLimiter();
 
-// Ties an employee's login to their current PIN, so a PIN reset signs them out.
-function pinVersion(pinHash) {
-  return crypto.createHash("sha256").update(pinHash).digest("hex").slice(0, 16);
+// Phones stay signed in. Every request still checks the account in the database,
+// so deactivating it or changing its PIN or password signs it out straight away.
+const TOKEN_LIFETIME = "365d";
+
+// Ties a login to the current PIN or password.
+function credentialVersion(hash) {
+  return crypto.createHash("sha256").update(hash).digest("hex").slice(0, 16);
 }
 
 function createToken(userId, role, claims = {}) {
   return jwt.sign({ ...claims, sub: String(userId), role }, process.env.JWT_SECRET, {
-    expiresIn: "8h",
+    expiresIn: TOKEN_LIFETIME,
   });
 }
 
@@ -65,8 +69,6 @@ function requireRole(role) {
   };
 }
 
-// Tokens last 8 hours, so check that the account has not been deactivated
-// and its PIN has not been reset since.
 async function requireActiveEmployee(req, res, next) {
   try {
     const result = await pool.query(
@@ -77,11 +79,30 @@ async function requireActiveEmployee(req, res, next) {
       return res.status(403).json({ error: "Employee account is inactive or unavailable" });
     }
     const pinHash = result.rows[0].pin_hash;
-    if (!pinHash || req.auth.pinVersion !== pinVersion(pinHash)) {
+    if (!pinHash || req.auth.pinVersion !== credentialVersion(pinHash)) {
       return res.status(401).json({ error: "Please sign in again" });
     }
   } catch (error) {
     console.error("Employee status check error:", error.message);
+    return res.status(500).json({ error: "Unable to check your account right now" });
+  }
+  next();
+}
+
+async function requireActiveAdmin(req, res, next) {
+  try {
+    const result = await pool.query(
+      "SELECT password_hash FROM admins WHERE id = $1 AND is_active = TRUE",
+      [req.auth.sub]
+    );
+    if (result.rowCount === 0) {
+      return res.status(403).json({ error: "Admin account is inactive or unavailable" });
+    }
+    if (req.auth.passwordVersion !== credentialVersion(result.rows[0].password_hash)) {
+      return res.status(401).json({ error: "Please sign in again" });
+    }
+  } catch (error) {
+    console.error("Admin status check error:", error.message);
     return res.status(500).json({ error: "Unable to check your account right now" });
   }
   next();
@@ -141,7 +162,9 @@ app.post("/auth/admin/login", async (req, res) => {
     adminLogins.succeed(username);
     res.json({
       message: "Admin login successful",
-      token: createToken(admin.id, "admin"),
+      token: createToken(admin.id, "admin", {
+        passwordVersion: credentialVersion(admin.password_hash),
+      }),
       user: { id: admin.id, username: admin.username, role: "admin" },
     });
   } catch (error) {
@@ -187,7 +210,7 @@ app.post("/auth/employee/login", async (req, res) => {
     res.json({
       message: "Employee login successful",
       token: createToken(employee.id, "employee", {
-        pinVersion: pinVersion(employee.pin_hash),
+        pinVersion: credentialVersion(employee.pin_hash),
       }),
       user: {
         id: employee.id,
@@ -294,6 +317,7 @@ app.post(
   "/admin/employees",
   authenticate,
   requireRole("admin"),
+  requireActiveAdmin,
   async (req, res) => {
     try {
       const { employeeCode, fullName, phone, pin } = req.body || {};
@@ -362,6 +386,7 @@ app.delete(
   "/admin/employees/:id",
   authenticate,
   requireRole("admin"),
+  requireActiveAdmin,
   async (req, res) => {
     const employeeId = Number(req.params.id);
     if (!Number.isSafeInteger(employeeId) || employeeId <= 0) {
@@ -402,6 +427,7 @@ app.patch(
   "/admin/employees/:id/deactivate",
   authenticate,
   requireRole("admin"),
+  requireActiveAdmin,
   async (req, res) => {
     try {
       const employeeId = Number(req.params.id);
@@ -440,6 +466,7 @@ app.patch(
   "/admin/employees/:id/pin",
   authenticate,
   requireRole("admin"),
+  requireActiveAdmin,
   async (req, res) => {
     try {
       const employeeId = Number(req.params.id);
@@ -478,6 +505,7 @@ app.get(
   "/admin/employees",
   authenticate,
   requireRole("admin"),
+  requireActiveAdmin,
   async (req, res) => {
     try {
       const result = await pool.query(
@@ -501,6 +529,7 @@ app.get(
   "/admin/employees/:id/attendance",
   authenticate,
   requireRole("admin"),
+  requireActiveAdmin,
   async (req, res) => {
     try {
       const employeeId = Number(req.params.id);
@@ -569,6 +598,7 @@ app.get(
   "/admin/attendance",
   authenticate,
   requireRole("admin"),
+  requireActiveAdmin,
   async (req, res) => {
     try {
       const result = await pool.query(
@@ -594,6 +624,7 @@ app.get(
   "/admin/attendance/:id/selfie",
   authenticate,
   requireRole("admin"),
+  requireActiveAdmin,
   async (req, res) => {
     try {
       const attendanceId = Number(req.params.id);
@@ -622,6 +653,7 @@ app.get(
   "/admin/face-enrollments",
   authenticate,
   requireRole("admin"),
+  requireActiveAdmin,
   async (req, res) => {
     try {
       const result = await pool.query(
@@ -644,6 +676,7 @@ app.patch(
   "/admin/face-enrollments/:id",
   authenticate,
   requireRole("admin"),
+  requireActiveAdmin,
   async (req, res) => {
     try {
       const employeeId = Number(req.params.id);

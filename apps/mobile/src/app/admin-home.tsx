@@ -18,6 +18,8 @@ import {
 import { useFocusEffect, useRouter } from "expo-router";
 import * as SecureStore from "expo-secure-store";
 
+import { clearSession } from "@/session";
+
 const API_URL = "https://rrinfra-attendance-api.onrender.com";
 
 type Employee = {
@@ -341,7 +343,7 @@ export default function AdminHomeScreen() {
   }
 
   async function signOut() {
-    await SecureStore.deleteItemAsync("rrinfra_admin_token");
+    await clearSession();
     router.replace("/");
   }
 

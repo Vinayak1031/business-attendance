@@ -17,6 +17,8 @@ import { useFocusEffect, useRouter } from "expo-router";
 import * as SecureStore from "expo-secure-store";
 import { CameraView, useCameraPermissions } from "expo-camera";
 
+import { clearSession } from "@/session";
+
 const API_URL = "https://rrinfra-attendance-api.onrender.com";
 
 type AttendanceRecord = {
@@ -217,8 +219,7 @@ export default function EmployeeHomeScreen() {
   }
 
   async function signOut() {
-    await SecureStore.deleteItemAsync("rrinfra_employee_token");
-    await SecureStore.deleteItemAsync("rrinfra_employee_user");
+    await clearSession();
     router.replace("/");
   }
 
